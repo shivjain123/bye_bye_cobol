@@ -1,0 +1,10 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. STOPTEST.
+       PROCEDURE DIVISION.
+           DISPLAY 'START'.
+           PERFORM STOPPER.
+           DISPLAY 'SHOULD NOT PRINT'.
+           STOP RUN.
+       STOPPER.
+           DISPLAY 'IN STOPPER'.
+           STOP RUN.

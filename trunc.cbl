@@ -1,0 +1,15 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TRUNCTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-COUNT    PIC 9(03).
+       01 WS-PRICE    PIC 9(05)V99.
+       01 WS-NEG      PIC 9(03).
+       PROCEDURE DIVISION.
+           MOVE 1234 TO WS-COUNT.
+           DISPLAY 'COUNT: ' WS-COUNT.
+           MOVE 123456.789 TO WS-PRICE.
+           DISPLAY 'PRICE: ' WS-PRICE.
+           MOVE -5 TO WS-NEG.
+           DISPLAY 'NEG  : ' WS-NEG.
+           STOP RUN.

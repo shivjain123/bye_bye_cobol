@@ -1,0 +1,15 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. NUMTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-COUNT    PIC 9(03).
+       01 WS-PRICE    PIC 9(05)V99.
+       01 WS-SMALL    PIC 9(02).
+       PROCEDURE DIVISION.
+           MOVE 7 TO WS-COUNT.
+           DISPLAY 'COUNT: ' WS-COUNT.
+           MOVE 123.45 TO WS-PRICE.
+           DISPLAY 'PRICE: ' WS-PRICE.
+           MOVE 0 TO WS-SMALL.
+           DISPLAY 'SMALL: ' WS-SMALL.
+           STOP RUN.
