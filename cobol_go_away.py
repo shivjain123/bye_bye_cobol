@@ -335,6 +335,20 @@ def build_num_map(fields):
         out[f['name'].replace('-', '_').upper()] = (left.count('9'), right.count('9'), map_pic_to_csharp(pic))
     return out
 
+def convert_cond(cond):
+    """COBOL condition text -> C# condition (same rules the IF handler uses)."""
+    cond = hyphens_to_underscores(cond.rstrip('.'))
+    cond = rewrite_class_conditions(cond)
+    cond = replace_figurative_constants(cond)
+    cond = cond.replace(' NOT = ', ' != ').replace(' NOT EQUAL TO ', ' != ')
+    cond = cond.replace(' EQUAL TO ', ' == ')
+    cond = re.sub(r'(?<![<>!=])=(?!=)', '==', cond)
+    cond = re.sub(r'\bAND\b', '&&', cond)
+    cond = re.sub(r'\bOR\b', '||', cond)
+    cond = rewrite_subscripts(cond)
+    cond = normalize_strings(cond)
+    return cond
+
 def translate_cobol_to_csharp(cobol_code):
     lines = cobol_code.split('\n')
     # --- join continuation lines: in the PROCEDURE DIVISION, any line that doesn't start with a
@@ -384,6 +398,7 @@ def translate_cobol_to_csharp(cobol_code):
     # 🆕 Track which group names have OCCURS so we can mark children
     occurs_groups = {}  # level -> name (a stack of "in this OCCURS group")
     last_data_name = None  # most recent non-88 variable, used as the parent of 88-levels
+    eval_stack = []        # open EVALUATE statements (they can nest)
     occurs_depth = 0    # nesting depth
 
     RESERVED_STATEMENTS = {
@@ -564,27 +579,40 @@ def translate_cobol_to_csharp(cobol_code):
                 emit("            }")
                 continue
 
-            m_eval = re.match(r'EVALUATE\s+(.+)', stripped)
+            m_eval = re.match(r'EVALUATE\s+(.+?)\.?$', stripped, re.IGNORECASE)
             if m_eval:
-                expr = m_eval.group(1).strip().rstrip('.').replace('-', '_')
-                emit(f"            switch ({expr}) {{")
+                subj = m_eval.group(1).strip()
+                eval_stack.append({'subj': None if subj.upper() == 'TRUE' else subj,
+                                   'n': 0, 'hdr_idx': None})
                 continue
-            m_when = re.match(r'WHEN\s+(.+)', stripped)
+
+            m_when = re.match(r'WHEN\s+(.+?)\.?$', stripped, re.IGNORECASE)
             if m_when:
-                val = m_when.group(1).strip().rstrip('.')
-                last = current_para["body"][-1].strip() if current_para["body"] else ""
-                if last and not last.endswith(("{", "break;")):
-                    emit("                break;")
-                if val == "OTHER":
-                    emit("                default:")
+                if not eval_stack:
+                    continue
+                ev = eval_stack[-1]
+                text = m_when.group(1).strip()
+                if text.upper() == 'OTHER':
+                    emit("            } else {" if ev['n'] > 0 else "            if (true) {")
+                    ev['n'] += 1
+                    ev['hdr_idx'] = None
+                    continue
+                cond = convert_cond(text if ev['subj'] is None else f"{ev['subj']} = {text}")
+                body = current_para["body"]
+                if ev['hdr_idx'] is not None and ev['hdr_idx'] == len(body) - 1:
+                    # stacked WHENs share one body: OR this condition into the previous header
+                    body[ev['hdr_idx']] = body[ev['hdr_idx']][:-3] + f" || ({cond})) {{"
                 else:
-                    emit(f"                case {val}:")
+                    emit(f"            if ({cond}) {{" if ev['n'] == 0 else f"            }} else if ({cond}) {{")
+                    ev['n'] += 1
+                    ev['hdr_idx'] = len(body) - 1
                 continue
-            if stripped.rstrip('.') == "END-EVALUATE":
-                last = current_para["body"][-1].strip() if current_para["body"] else ""
-                if last and not last.endswith(("{", "break;")):
-                    emit("                break;")
-                emit("            }")
+
+            if stripped.rstrip('.').upper() == "END-EVALUATE":
+                if eval_stack:
+                    ev = eval_stack.pop()
+                    if ev['n'] > 0:
+                        emit("            }")
                 continue
 
             m_perf = re.match(
