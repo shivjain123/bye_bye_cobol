@@ -1,0 +1,26 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. INSPTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-TEXT     PIC X(12).
+       01 WS-CNT      PIC 9(02).
+       PROCEDURE DIVISION.
+           MOVE 'BANANA BREAD' TO WS-TEXT.
+           MOVE 0 TO WS-CNT.
+           INSPECT WS-TEXT TALLYING WS-CNT FOR ALL 'A'.
+           DISPLAY 'A COUNT: ' WS-CNT.
+           MOVE 0 TO WS-CNT.
+           INSPECT WS-TEXT TALLYING WS-CNT FOR ALL 'AN'.
+           DISPLAY 'AN COUNT: ' WS-CNT.
+           INSPECT WS-TEXT REPLACING ALL 'A' BY 'O'.
+           DISPLAY 'ALL: ' WS-TEXT.
+           MOVE 'BANANA BREAD' TO WS-TEXT.
+           INSPECT WS-TEXT REPLACING FIRST 'A' BY 'E'.
+           DISPLAY 'FIRST: ' WS-TEXT.
+           MOVE '000123450000' TO WS-TEXT.
+           INSPECT WS-TEXT REPLACING LEADING '0' BY ' '.
+           DISPLAY 'LEADING: [' WS-TEXT ']'.
+           MOVE 'banana bread' TO WS-TEXT.
+           INSPECT WS-TEXT CONVERTING 'abn' TO 'ABN'.
+           DISPLAY 'CONV: ' WS-TEXT.
+           STOP RUN.

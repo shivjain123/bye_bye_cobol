@@ -1,0 +1,15 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TODOTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-A    PIC X(05).
+       01 WS-B    PIC X(05).
+       PROCEDURE DIVISION.
+           DISPLAY 'START'.
+           ACCEPT WS-A.
+           STRING 'AB' 'CD' DELIMITED BY SIZE INTO WS-B.
+           INSPECT WS-B REPLACING ALL 'A' BY 'X'.
+           GO TO FINISH.
+       FINISH.
+           DISPLAY 'END'.
+           STOP RUN.

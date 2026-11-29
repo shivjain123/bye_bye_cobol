@@ -67,7 +67,10 @@ def build_display_expr(content):
             var = tok.replace('-', '_').replace('.', '_')
             info = NUM_MAP.get(var.upper())
             if info:
-                parts.append(f'CobolHelpers.FmtNum({var}, {info[0]}, {info[1]})')
+                if len(info) > 3 and info[3]:
+                    parts.append(f'CobolHelpers.FmtNumS({var}, {info[0]}, {info[1]}, {"true" if SIGN_STYLE == "overpunch" else "false"})')
+                else:
+                    parts.append(f'CobolHelpers.FmtNum({var}, {info[0]}, {info[1]})')
             else:
                 parts.append(f'CobolHelpers.CobolStr({var})')
     if len(parts) == 1:
@@ -255,6 +258,9 @@ def emit_record_buffers(fields):
 PROP_MAP = {}
 INIT_MAP = {}
 NUM_MAP = {}
+TYPE_MAP = {}
+COND88 = {}
+SIGN_STYLE = "leading"   # how DISPLAY shows a signed number: "leading" (+005 / -005) or "overpunch" (IBM style: sign folded into the last digit)
 def refmod_to_get(text):
     """Replace NAME(start:len) slice reads with REC_x.Get(...) when NAME is buffer-backed."""
     def _fix(s):
@@ -285,6 +291,9 @@ def build_prop_map(fields):
         if f['occurs'] > 1:
             occurs_levels.append(f['level'])
         pic = f['pic']
+        if (pic is not None and f['name'] != 'FILLER'
+                and 'X' not in pic.upper() and 'A' not in pic.upper()):
+            TYPE_MAP[f['name'].replace('-', '_').upper()] = map_pic_to_csharp(pic)
         is_text = pic is None or 'X' in pic.upper() or 'A' in pic.upper()   # pic None = group item
         if is_text and not inside_occurs and f['name'] != 'FILLER':
             props[f['name'].replace('-', '_').upper()] = (root, f['offset'], f['size'])
@@ -329,11 +338,36 @@ def build_num_map(fields):
         if pic is None or f['usage'] is not None or f['in_occurs'] or f['name'] == 'FILLER':
             continue
         p = re.sub(r'(.)\((\d+)\)', lambda m: m.group(1) * int(m.group(2)), pic.upper())
-        if 'X' in p or 'A' in p or 'S' in p:        # text and signed fields: not handled here
+        if 'X' in p or 'A' in p:                    # text fields: not numeric
             continue
         left, _, right = p.partition('V')
-        out[f['name'].replace('-', '_').upper()] = (left.count('9'), right.count('9'), map_pic_to_csharp(pic))
+        out[f['name'].replace('-', '_').upper()] = (left.count('9'), right.count('9'), map_pic_to_csharp(pic), 'S' in p)
     return out
+
+def fit_expr(expr, info):
+    """C# call that fits a value into a numeric field; signed fields keep their sign."""
+    fn = "FitS" if len(info) > 3 and info[3] else "Fit"
+    return f"CobolHelpers.{fn}({expr}, {info[0]}, {info[1]})"
+
+def decimalize(expr):
+    """Force C# decimal arithmetic: COBOL computes with decimals, so 7 / 2 must give 3.5, not 3."""
+    def _d(m):
+        if m.group('num'):
+            lit = m.group('num')
+            return lit if lit.endswith('M') else lit + 'M'
+        return f"(decimal)({m.group(0)})"
+    return re.sub(r'(?P<id>[A-Za-z_]\w*\[[^\]]*\]|[A-Za-z_]\w*)|(?P<num>\d+(?:\.\d+)?M?)', _d, expr)
+
+
+def store_stmt(tgt_raw, expr):
+    """C# statement that stores a decimal-valued expression into a COBOL numeric target, truncating like COBOL."""
+    tgt = rewrite_subscripts(hyphens_to_underscores(tgt_raw.strip().rstrip('.')))
+    ctype = TYPE_MAP.get(re.sub(r'\[.*$', '', tgt).upper())
+    cast = f"({ctype})" if ctype in ("int", "long") else ""
+    info = NUM_MAP.get(tgt.upper())
+    if info:
+        return f"{tgt} = {cast}{fit_expr(expr, info)};"
+    return f"{tgt} = {cast}({expr});"
 
 def convert_cond(cond):
     """COBOL condition text -> C# condition (same rules the IF handler uses)."""
@@ -399,6 +433,7 @@ def translate_cobol_to_csharp(cobol_code):
     occurs_groups = {}  # level -> name (a stack of "in this OCCURS group")
     last_data_name = None  # most recent non-88 variable, used as the parent of 88-levels
     eval_stack = []        # open EVALUATE statements (they can nest)
+    loop_counter = [0]     # numbers generated for-loops so nested ones get distinct names
     occurs_depth = 0    # nesting depth
 
     RESERVED_STATEMENTS = {
@@ -461,6 +496,8 @@ def translate_cobol_to_csharp(cobol_code):
                     vals = re.findall(r"'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?", m88.group(2))
                     if last_data_name and vals and 'THRU' not in m88.group(2).upper():
                         tests = " || ".join(f"{last_data_name} == {normalize_strings(v)}" for v in vals)
+                        tests = pad_text_compares(tests)
+                        COND88[cs_name.upper()] = (last_data_name, add_decimal_suffix(normalize_strings(vals[0])))
                         csharp_vars.append(f"        public static bool {cs_name} => ({tests});")
                     else:
                         csharp_vars.append(f"        public static bool {cs_name} = false;  // TODO: 88-level with THRU or no parent")
@@ -615,6 +652,40 @@ def translate_cobol_to_csharp(cobol_code):
                         emit("            }")
                 continue
 
+            # --- PERFORM n TIMES  (inline, closed by END-PERFORM) ---
+            m_times1 = re.match(r'PERFORM\s+([A-Z0-9][A-Z0-9-]*)\s+TIMES\.?$', stripped, re.IGNORECASE)
+            if m_times1:
+                loop_counter[0] += 1
+                k = loop_counter[0]
+                n = hyphens_to_underscores(m_times1.group(1))
+                emit(f"            for (int _t{k} = 0; _t{k} < (int)({n}); _t{k}++) {{")
+                continue
+
+            # --- PERFORM para [THRU para2] n TIMES | UNTIL cond | VARYING v FROM a BY b UNTIL cond ---
+            m_pl = re.match(
+                r'PERFORM\s+(?!UNTIL\b|VARYING\b)([A-Z0-9][A-Z0-9-]*)(?:\s+THRU\s+([A-Z0-9][A-Z0-9-]*))?\s+'
+                r'(?:(\S+)\s+TIMES|UNTIL\s+(.+?)|VARYING\s+([A-Z0-9][A-Z0-9-]*)\s+FROM\s+(.+?)\s+BY\s+(.+?)\s+UNTIL\s+(.+?))\.?$',
+                stripped, re.IGNORECASE)
+            if m_pl:
+                p1 = fix_para_name(m_pl.group(1))
+                p2 = fix_para_name(m_pl.group(2)) if m_pl.group(2) else None
+                call = f"//@THRU {p1} {p2}" if p2 else f"{p1}();"
+                loop_counter[0] += 1
+                k = loop_counter[0]
+                if m_pl.group(3):
+                    n = hyphens_to_underscores(m_pl.group(3))
+                    head = f"for (int _t{k} = 0; _t{k} < (int)({n}); _t{k}++) {{"
+                elif m_pl.group(4):
+                    head = f"while (!({convert_cond(m_pl.group(4))})) {{"
+                else:
+                    v = hyphens_to_underscores(m_pl.group(5))
+                    f0 = hyphens_to_underscores(m_pl.group(6))
+                    by = hyphens_to_underscores(m_pl.group(7))
+                    head = f"for ({v} = {f0}; !({convert_cond(m_pl.group(8))}); {v} += {by}) {{"
+                emit("            " + head)
+                emit("            " + call)
+                emit("            }")
+                continue
             m_perf = re.match(
                 r'PERFORM\s+([A-Z0-9-]+)(?:\s+THRU\s+([A-Z0-9-]+))?\.?$',
                 stripped, re.IGNORECASE)
@@ -649,17 +720,10 @@ def translate_cobol_to_csharp(cobol_code):
                 stripped, re.IGNORECASE)
             if m_perf_var:
                 var, start, step, cond = m_perf_var.groups()
-                cond = cond.rstrip('.')
-                cs_var = var.replace('-', '_')
-                if ">" in cond:
-                    cond = cond.replace(">", "<=")
-                elif "<" in cond:
-                    cond = cond.replace("<", ">=")
-                cond = cond.replace('-', '_')
-                cond = re.sub(r'\bAND\b', '&&', cond)
-                cond = re.sub(r'\bOR\b', '||', cond)
-                cond = normalize_strings(cond)
-                emit(f"            for ({cs_var} = {start}; {cond}; {cs_var} += {step}) {{")
+                v = hyphens_to_underscores(var)
+                f0 = hyphens_to_underscores(start)
+                by = hyphens_to_underscores(step)
+                emit(f"            for ({v} = {f0}; !({convert_cond(cond)}); {v} += {by}) {{")
                 continue
 
             if stripped.rstrip('.') == "END-PERFORM":
@@ -671,6 +735,47 @@ def translate_cobol_to_csharp(cobol_code):
                 expr = build_display_expr(content)
                 if expr:
                     emit(f"            Console.WriteLine({expr});")
+                continue
+
+            # --- ADD / SUBTRACT / COMPUTE with decimal math and COBOL-style truncating stores ---
+            m_add = re.match(r'ADD\s+(.+?)\s+TO\s+(.+?)(?:\s+GIVING\s+(.+?))?\.?$', stripped, re.IGNORECASE)
+            m_sub = re.match(r'SUBTRACT\s+(.+?)\s+FROM\s+(.+?)(?:\s+GIVING\s+(.+?))?\.?$', stripped, re.IGNORECASE)
+            m_cmp = re.match(r'COMPUTE\s+([A-Z0-9-]+(?:\([^()]*\))?)\s*=\s*(.+?)\.?$', stripped, re.IGNORECASE)
+            if m_add or m_sub or m_cmp:
+                su = stripped.upper()
+
+                def _o(x):
+                    x = hyphens_to_underscores(x.strip().strip(',').rstrip('.'))
+                    return add_decimal_suffix(rewrite_subscripts(replace_figurative_constants(x)))
+
+                def _sum(items):
+                    return "(decimal)(" + items[0] + ")" + "".join(f" + ({i})" for i in items[1:])
+
+                if re.search(r'(?<![A-Z0-9-])ROUNDED(?![A-Z0-9-])|SIZE ERROR|\*\*', su):
+                    emit(f"            // TODO: {stripped}")
+                elif m_cmp:
+                    tgt_raw, expression = m_cmp.groups()
+                    expr = rewrite_subscripts(replace_figurative_constants(hyphens_to_underscores(expression)))
+                    emit("            " + store_stmt(tgt_raw, decimalize(expr)))
+                else:
+                    first, second, giving = (m_add or m_sub).groups() # type: ignore
+                    ops = [_o(t) for t in first.replace(',', ' ').split()]
+                    targets = second.replace(',', ' ').split()
+                    if m_add:
+                        if giving:
+                            for g in giving.replace(',', ' ').split():
+                                emit("            " + store_stmt(g, _sum(ops + [_o(t) for t in targets])))
+                        else:
+                            for t in targets:
+                                emit("            " + store_stmt(t, f"(decimal)({_o(t)}) + ({_sum(ops)})"))
+                    else:
+                        if giving:
+                            for g in giving.replace(',', ' ').split():
+                                emit("            " + store_stmt(g, f"(decimal)({_o(second)}) - ({_sum(ops)})"))
+                        else:
+                            for t in targets:
+                                emit("            " + store_stmt(t, f"(decimal)({_o(t)}) - ({_sum(ops)})"))
+                collect_names(stripped)
                 continue
 
             m = re.match(r'COMPUTE\s+([A-Z0-9-]+)\s*=\s*(.+)', stripped, re.IGNORECASE)
@@ -719,7 +824,7 @@ def translate_cobol_to_csharp(cobol_code):
                     info = NUM_MAP.get(tgt.upper())
                     if info and not val_norm.startswith('"'):
                         cast = f"({info[2]})" if info[2] in ("int", "long") else ""
-                        emit(f"            {tgt} = {cast}CobolHelpers.Fit({val_norm}, {info[0]}, {info[1]});")
+                        emit(f"            {tgt} = {cast}{fit_expr(val_norm, info)};")
                     else:
                         emit(f"            {tgt} = {val_norm};")
                 continue
@@ -756,6 +861,206 @@ def translate_cobol_to_csharp(cobol_code):
                 collect_names(stripped)
                 continue
 
+            # --- MULTIPLY / DIVIDE (these were silently dropped before) ---
+            if re.match(r'(MULTIPLY|DIVIDE)\s', stripped, re.IGNORECASE):
+                su = stripped.upper()
+
+                def _opr(x):
+                    x = hyphens_to_underscores(x.strip().rstrip('.'))
+                    x = rewrite_subscripts(replace_figurative_constants(x))
+                    return add_decimal_suffix(x)
+
+                def _store(tgt_raw, expr):
+                    tgt = rewrite_subscripts(hyphens_to_underscores(tgt_raw.strip().rstrip('.')))
+                    key = tgt.upper()
+                    ctype = TYPE_MAP.get(key)
+                    cast = f"({ctype})" if ctype in ("int", "long") else ""
+                    info = NUM_MAP.get(key)
+                    if info:
+                        emit(f"            {tgt} = {cast}{fit_expr(expr, info)};")
+                    else:
+                        emit(f"            {tgt} = {cast}({expr});")
+
+                mm = re.match(r'MULTIPLY\s+(.+?)\s+BY\s+(.+?)(?:\s+GIVING\s+(.+?))?\.?$', stripped, re.IGNORECASE)
+                dm = re.match(r'DIVIDE\s+(.+?)\s+(INTO|BY)\s+(.+?)(?:\s+GIVING\s+(.+?))?\.?$', stripped, re.IGNORECASE)
+                if 'ROUNDED' in su or 'REMAINDER' in su or 'SIZE ERROR' in su:
+                    emit(f"            // TODO: {stripped}")
+                elif mm:
+                    a, b, g = mm.groups()
+                    if g:
+                        _store(g, f"(decimal)({_opr(a)}) * ({_opr(b)})")
+                    else:
+                        _store(b, f"(decimal)({_opr(b)}) * ({_opr(a)})")
+                elif dm and (dm.group(2).upper() == 'INTO' or dm.group(4)):
+                    a, kw, b, g = dm.groups()
+                    if kw.upper() == 'INTO':
+                        num, den, tgt = b, a, (g if g else b)
+                    else:
+                        num, den, tgt = a, b, g
+                    _store(tgt, f"(decimal)({_opr(num)}) / ({_opr(den)})")
+                else:
+                    emit(f"            // TODO: {stripped}")
+                collect_names(re.sub(r'^(MULTIPLY|DIVIDE)\b', '', stripped, flags=re.IGNORECASE))
+                continue
+            # --- SET condition-name TO TRUE: assign the 88-level's first value to its parent variable ---
+            m_set = re.match(r'SET\s+(.+?)\s+TO\s+(TRUE|FALSE)\.?$', stripped, re.IGNORECASE)
+            if m_set:
+                set_names, set_val = m_set.groups()
+                for nm in set_names.replace(',', ' ').split():
+                    info = COND88.get(hyphens_to_underscores(nm).upper())
+                    if set_val.upper() == 'TRUE' and info:
+                        emit(f"            {info[0]} = {info[1]};")
+                    else:
+                        emit(f"            // TODO: SET {nm} TO {set_val}")
+                continue
+
+            # --- GO TO paragraph (resolved to a paragraph number after all paragraphs are known) ---
+            m_goto = re.match(r'GO\s+TO\s+([A-Z0-9][A-Z0-9-]*)\.?$', stripped, re.IGNORECASE)
+            if m_goto:
+                emit(f"            //@GOTO {fix_para_name(m_goto.group(1))}")
+                continue
+
+            # --- STRING items DELIMITED BY ... INTO target ---
+            m_str = re.match(r'STRING\s+(.+?)\s+INTO\s+(\S+?)\.?$', stripped, re.IGNORECASE)
+            if m_str and not re.search(r'POINTER|OVERFLOW', stripped, re.IGNORECASE):
+                body_txt, target = m_str.groups()
+                toks = re.findall(r"'[^']*'|\"[^\"]*\"|\S+", body_txt)
+                pieces, pending, k, ok = [], [], 0, True
+                while k < len(toks):
+                    t = toks[k]
+                    if t.upper() == 'DELIMITED':
+                        k += 1
+                        if k < len(toks) and toks[k].upper() == 'BY':
+                            k += 1
+                        d = toks[k] if k < len(toks) else ''
+                        if d.upper() == 'SIZE':
+                            dexpr = 'null'
+                        elif d.upper() in ('SPACE', 'SPACES'):
+                            dexpr = '" "'
+                        else:
+                            dexpr = build_display_expr(d)
+                        for it in pending:
+                            pieces.append(f"CobolHelpers.Delim({build_display_expr(it)}, {dexpr})")
+                        pending = []
+                    else:
+                        pending.append(t)
+                    k += 1
+                if pending or not pieces:
+                    ok = False
+                if ok:
+                    tgt = hyphens_to_underscores(target)
+                    emit(f"            {tgt} = CobolHelpers.StringInto({tgt}, new string[] {{ {', '.join(pieces)} }});")
+                else:
+                    emit(f"            // TODO: {stripped}")
+                continue
+
+            # --- INSPECT target TALLYING | REPLACING | CONVERTING ---
+            m_insp = re.match(r'INSPECT\s+(\S+)\s+(TALLYING|REPLACING|CONVERTING)\s+(.+?)\.?$', stripped, re.IGNORECASE)
+            if (m_insp and not re.search(r'\bBEFORE\b|\bAFTER\b', stripped, re.IGNORECASE)
+                    and len(re.findall(r'\b(?:TALLYING|REPLACING|CONVERTING)\b', stripped, re.IGNORECASE)) == 1):
+                insp_tgt, insp_kind, insp_rest = m_insp.groups()
+                insp_kind = insp_kind.upper()
+                tgt = hyphens_to_underscores(insp_tgt)
+
+                def _lit(tok):
+                    u = tok.upper()
+                    if u in ('SPACE', 'SPACES'):
+                        return '" "'
+                    if u in ('ZERO', 'ZEROS', 'ZEROES'):
+                        return '"0"'
+                    return build_display_expr(tok)
+
+                toks = re.findall(r"'[^']*'|\"[^\"]*\"|\S+", insp_rest)
+                rules, k, ok = [], 0, True
+                if insp_kind == 'CONVERTING':
+                    ok = len(toks) == 3 and toks[1].upper() == 'TO'
+                    if ok:
+                        emit(f"            {tgt} = CobolHelpers.InspectConvert({tgt}, {_lit(toks[0])}, {_lit(toks[2])});")
+                elif insp_kind == 'REPLACING':
+                    while k < len(toks):
+                        kind = toks[k].upper()
+                        if kind == 'CHARACTERS' and k + 2 < len(toks) and toks[k + 1].upper() == 'BY':
+                            rules += ['"CHARACTERS"', '""', _lit(toks[k + 2])]
+                            k += 3
+                        elif kind in ('ALL', 'LEADING', 'FIRST') and k + 3 < len(toks) and toks[k + 2].upper() == 'BY':
+                            rules += [f'"{kind}"', _lit(toks[k + 1]), _lit(toks[k + 3])]
+                            k += 4
+                        else:
+                            ok = False
+                            break
+                    ok = ok and bool(rules)
+                    if ok:
+                        emit(f"            {tgt} = CobolHelpers.InspectReplace({tgt}, new string[] {{ {', '.join(rules)} }});")
+                else:
+                    counter = hyphens_to_underscores(toks[0]) if toks else ''
+                    k = 2 if len(toks) > 1 and toks[1].upper() == 'FOR' else 1
+                    while k < len(toks):
+                        kind = toks[k].upper()
+                        if kind == 'CHARACTERS':
+                            rules += ['"CHARACTERS"', '""']
+                            k += 1
+                        elif kind in ('ALL', 'LEADING') and k + 1 < len(toks):
+                            rules += [f'"{kind}"', _lit(toks[k + 1])]
+                            k += 2
+                        else:
+                            ok = False
+                            break
+                    ok = ok and bool(rules) and bool(counter)
+                    if ok:
+                        emit("            " + store_stmt(counter, f"(decimal)({counter}) + CobolHelpers.InspectTally({tgt}, new string[] {{ {', '.join(rules)} }})"))
+                if not ok:
+                    emit(f"            // TODO: {stripped}")
+                continue
+
+            # --- UNSTRING source DELIMITED BY [ALL] d [OR [ALL] d2] INTO t1 t2 ... ---
+            m_uns = re.match(r'UNSTRING\s+(\S+)\s+DELIMITED\s+(?:BY\s+)?(.+?)\s+INTO\s+(.+?)\.?$', stripped, re.IGNORECASE)
+            if m_uns and not re.search(r'\b(COUNT|DELIMITER|TALLYING|POINTER|OVERFLOW)\b', stripped, re.IGNORECASE):
+                u_src, u_delim, u_into = m_uns.groups()
+                receivers = u_into.replace(',', ' ').split()
+                if any(TYPE_MAP.get(hyphens_to_underscores(r).upper()) for r in receivers):
+                    emit(f"            // TODO: {stripped}")          # numeric receivers: not handled yet
+                    continue
+                d_exprs, d_alls = [], []
+                for part in re.split(r'\s+OR\s+', u_delim, flags=re.IGNORECASE):
+                    part = part.strip()
+                    is_all = bool(re.match(r'ALL\s+', part, re.IGNORECASE))
+                    if is_all:
+                        part = re.sub(r'^ALL\s+', '', part, flags=re.IGNORECASE)
+                    d_exprs.append('" "' if part.upper() in ('SPACE', 'SPACES') else build_display_expr(part))
+                    d_alls.append('true' if is_all else 'false')
+                loop_counter[0] += 1
+                uv = f"_u{loop_counter[0]}"
+                emit("            {")
+                emit(f"            var {uv} = CobolHelpers.Unstring({build_display_expr(u_src)}, new string[] {{ {', '.join(d_exprs)} }}, new bool[] {{ {', '.join(d_alls)} }}, {len(receivers)});")
+                for idx, rname in enumerate(receivers):
+                    emit(f"            if ({uv}.Length > {idx}) {hyphens_to_underscores(rname)} = {uv}[{idx}];")
+                emit("            }")
+                continue
+
+            # --- ACCEPT target [FROM DATE | DAY | TIME | DAY-OF-WEEK] ---
+            m_acc = re.match(r'ACCEPT\s+([A-Z0-9-]+)(?:\s+FROM\s+(.+?))?\.?$', stripped, re.IGNORECASE)
+            if m_acc:
+                a_tgt, a_src = m_acc.groups()
+                tgt = hyphens_to_underscores(a_tgt)
+                if a_src is None:
+                    key = 'STDIN'
+                else:
+                    kmap = {'DATE': 'DATE', 'DATE YYYYMMDD': 'DATE8', 'DAY': 'DAY',
+                            'DAY YYYYDDD': 'DAY8', 'TIME': 'TIME', 'DAY-OF-WEEK': 'DOW'}
+                    key = kmap.get(re.sub(r'\s+', ' ', a_src.strip().upper()))
+                info = NUM_MAP.get(tgt.upper())
+                cast = f"({info[2]})" if info and info[2] in ("int", "long") else ""
+                if key is None:
+                    emit(f"            // TODO: {stripped}")
+                elif key == 'STDIN':
+                    val = fit_expr("CobolHelpers.ParseNum(_a)", info) if info else "_a"
+                    emit(f"            {{ var _a = Console.ReadLine(); if (_a != null) {tgt} = {cast if info else ''}{val}; }}")
+                else:
+                    raw = f'CobolHelpers.SysInfo("{key}")'
+                    val = fit_expr(f"CobolHelpers.ParseNum({raw})", info) if info else raw
+                    emit(f"            {tgt} = {cast if info else ''}{val};")
+                continue
+
             if stripped.rstrip('.') == "STOP RUN":
                 emit("            Environment.Exit(0);"); continue
             if stripped.rstrip('.') == "GOBACK":
@@ -785,24 +1090,34 @@ def translate_cobol_to_csharp(cobol_code):
                 emit(f"            // TODO: {stripped}")
                 collect_names(stripped)
                 continue
+            # safety net: a statement we don't recognise must never vanish silently
+            first_word = stripped.split()[0].upper().rstrip('.') if stripped.split() else ''
+            if first_word and not first_word.startswith('END-'):
+                emit(f"            // TODO (not translated): {stripped}")
+            continue
 
     # ---------------------------------------------------------
     # ASSEMBLE
     # ---------------------------------------------------------
-    # expand "PERFORM A THRU B" markers into calls for every paragraph from A to B
+    # expand control-flow markers: PERFORM A THRU B -> Run(a, b); GO TO X -> throw to paragraph X
     names = [p["name"] for p in paragraphs]
     for para in paragraphs:
         new_body = []
         for ln in para["body"]:
             mt = re.match(r'\s*//@THRU (\S+) (\S+)$', ln)
+            mg = re.match(r'(\s*)//@GOTO (\S+)$', ln)
             if mt:
                 a, b = mt.groups()
                 if a in names and b in names and names.index(a) <= names.index(b):
-                    for nm in names[names.index(a):names.index(b) + 1]:
-                        new_body.append(f"            {nm}();")
+                    new_body.append(f"            Run({names.index(a)}, {names.index(b)});")
                 else:                                  # unknown range: fall back to the endpoints
                     new_body.append(f"            {a}();")
                     new_body.append(f"            {b}();")
+            elif mg:
+                if mg.group(2) in names:
+                    new_body.append(f"{mg.group(1)}throw new GoToException({names.index(mg.group(2))});")
+                else:
+                    new_body.append(f"{mg.group(1)}// TODO (GO TO unknown paragraph): {mg.group(2)}")
             else:
                 new_body.append(ln)
         para["body"] = new_body
@@ -830,6 +1145,7 @@ def translate_cobol_to_csharp(cobol_code):
         "RECORD","STATUS","FILE","SELECT","FD","COPY","REDEFINES","OCCURS",
         "TIMES","USAGE","BINARY","COMP","ACCEPT","DATE","TIME",
         "I","J","K","X","Y","Z",
+        "SPACE","SPACES","ZEROS","ZEROES","HIGH_VALUE","HIGH_VALUES","LOW_VALUE","LOW_VALUES","QUOTE","QUOTES","VARYING",
     }
     unknown = [n for n in unknown
                if n not in banned
@@ -848,11 +1164,27 @@ def translate_cobol_to_csharp(cobol_code):
             csharp_code += "\n".join(para["body"]) + "\n"
         csharp_code += "    }\n\n"
 
+    csharp_code += "    public static readonly Action[] PARAS = new Action[] { " + ", ".join(p["name"] for p in paragraphs) + " };\n\n"
+    csharp_code += "    public static void Run(int from, int to) {\n"
+    csharp_code += "        int i = from;\n"
+    csharp_code += "        while (i <= to) {\n"
+    csharp_code += "            try { PARAS[i](); i++; }\n"
+    csharp_code += "            catch (GoToException g) {\n"
+    csharp_code += "                if (g.Target < from || g.Target > to) throw;\n"
+    csharp_code += "                i = g.Target;\n"
+    csharp_code += "            }\n"
+    csharp_code += "        }\n"
+    csharp_code += "    }\n\n"
     csharp_code += "    public static void Main() {\n"
-    for para in paragraphs:                      # COBOL falls through paragraph after paragraph
-        csharp_code += f"        {para['name']}();\n"
+    csharp_code += "        if (PARAS.Length > 0) Run(0, PARAS.Length - 1);\n"
     csharp_code += "    }\n"
     csharp_code += "}\n\n"
+    csharp_code += """public sealed class GoToException : Exception {
+    public readonly int Target;
+    public GoToException(int target) { Target = target; }
+}
+
+"""
     csharp_code += """public sealed class CobolRecord {
     public readonly char[] Buf;
     public CobolRecord(int size) {
@@ -869,6 +1201,125 @@ def translate_cobol_to_csharp(cobol_code):
 """
     csharp_code += """public static class CobolHelpers {
     public static string CobolStr(object o) => o == null ? "" : o.ToString();
+    public static string SysInfo(string kind) {
+        var n = DateTime.Now;
+        var ic = System.Globalization.CultureInfo.InvariantCulture;
+        switch (kind) {
+            case "DATE":  return n.ToString("yyMMdd", ic);
+            case "DATE8": return n.ToString("yyyyMMdd", ic);
+            case "DAY":   return n.ToString("yy", ic) + n.DayOfYear.ToString("000", ic);
+            case "DAY8":  return n.ToString("yyyy", ic) + n.DayOfYear.ToString("000", ic);
+            case "TIME":  return n.ToString("HHmmss", ic) + (n.Millisecond / 10).ToString("00", ic);
+            case "DOW":   return (((int)n.DayOfWeek + 6) % 7 + 1).ToString(ic);
+        }
+        return "";
+    }
+    public static decimal ParseNum(string s) {
+        decimal v;
+        return decimal.TryParse((s ?? "").Trim(), System.Globalization.NumberStyles.Number,
+                                System.Globalization.CultureInfo.InvariantCulture, out v) ? v : 0;
+    }
+    public static decimal FitS(decimal v, int intDigits, int decDigits) {
+        decimal f = Fit(v, intDigits, decDigits);
+        return v < 0 ? -f : f;
+    }
+    public static string FmtNumS(decimal v, int intDigits, int decDigits, bool overpunch) {
+        string digits = FmtNum(v, intDigits, decDigits);
+        bool neg = v < 0 && digits.Trim('0').Length > 0;
+        if (!overpunch) return (neg ? "-" : "+") + digits;
+        const string pos = "{ABCDEFGHI", negs = "}JKLMNOPQR";
+        int last = digits[digits.Length - 1] - '0';
+        return digits.Substring(0, digits.Length - 1) + (neg ? negs[last] : pos[last]);
+    }
+    public static string[] Unstring(string src, string[] delims, bool[] alls, int receivers) {
+        src = src ?? "";
+        var res = new System.Collections.Generic.List<string>();
+        int pos = 0;
+        while (res.Count < receivers && pos < src.Length) {
+            int best = -1, bi = -1;
+            for (int q = 0; q < delims.Length; q++) {
+                if (string.IsNullOrEmpty(delims[q])) continue;
+                int k = src.IndexOf(delims[q], pos, StringComparison.Ordinal);
+                if (k >= 0 && (best < 0 || k < best)) { best = k; bi = q; }
+            }
+            if (best < 0) { res.Add(src.Substring(pos)); pos = src.Length; break; }
+            res.Add(src.Substring(pos, best - pos));
+            pos = best + delims[bi].Length;
+            if (alls[bi]) {
+                while (pos + delims[bi].Length <= src.Length &&
+                       string.CompareOrdinal(src, pos, delims[bi], 0, delims[bi].Length) == 0)
+                    pos += delims[bi].Length;
+            }
+        }
+        return res.ToArray();
+    }
+    public static string InspectReplace(string s, string[] r) {
+        s = s ?? "";
+        int n = r.Length / 3;
+        int[] lead = new int[n];
+        bool[] used = new bool[n];
+        var sb = new System.Text.StringBuilder();
+        int i = 0;
+        while (i < s.Length) {
+            bool hit = false;
+            for (int q = 0; q < n && !hit; q++) {
+                string kind = r[q * 3], from = r[q * 3 + 1], to = r[q * 3 + 2];
+                int len = kind == "CHARACTERS" ? 1 : from.Length;
+                if (len == 0 || i + len > s.Length) continue;
+                if (kind != "CHARACTERS" && string.CompareOrdinal(s, i, from, 0, len) != 0) continue;
+                if (kind == "LEADING" && i != lead[q]) continue;
+                if (kind == "FIRST" && used[q]) continue;
+                sb.Append(to);
+                if (kind == "LEADING") lead[q] = i + len;
+                if (kind == "FIRST") used[q] = true;
+                i += len;
+                hit = true;
+            }
+            if (!hit) { sb.Append(s[i]); i++; }
+        }
+        return sb.ToString();
+    }
+    public static int InspectTally(string s, string[] r) {
+        s = s ?? "";
+        int n = r.Length / 2, count = 0, i = 0;
+        int[] lead = new int[n];
+        while (i < s.Length) {
+            bool hit = false;
+            for (int q = 0; q < n && !hit; q++) {
+                string kind = r[q * 2], pat = r[q * 2 + 1];
+                int len = kind == "CHARACTERS" ? 1 : pat.Length;
+                if (len == 0 || i + len > s.Length) continue;
+                if (kind != "CHARACTERS" && string.CompareOrdinal(s, i, pat, 0, len) != 0) continue;
+                if (kind == "LEADING" && i != lead[q]) continue;
+                if (kind == "LEADING") lead[q] = i + len;
+                count++; i += len; hit = true;
+            }
+            if (!hit) i++;
+        }
+        return count;
+    }
+    public static string InspectConvert(string s, string from, string to) {
+        s = s ?? "";
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (char c in s) {
+            int k = from.IndexOf(c);
+            sb.Append(k >= 0 && k < to.Length ? to[k] : c);
+        }
+        return sb.ToString();
+    }
+    public static string Delim(string s, string d) {
+        s = s ?? "";
+        if (d == null || d.Length == 0) return s;
+        int k = s.IndexOf(d, StringComparison.Ordinal);
+        return k < 0 ? s : s.Substring(0, k);
+    }
+    public static string StringInto(string current, string[] parts) {
+        string joined = string.Concat(parts);
+        current = current ?? "";
+        if (current.Length == 0) return joined;
+        if (joined.Length >= current.Length) return joined.Substring(0, current.Length);
+        return joined + current.Substring(joined.Length);
+    }
     public static decimal Fit(decimal v, int intDigits, int decDigits) {
         decimal scale = 1;
         for (int i = 0; i < decDigits; i++) scale *= 10;
@@ -905,5 +1356,9 @@ if __name__ == "__main__":
             f.write(csharp_output)
         print(csharp_output)
         print("\n--- SUCCESS: Saved to Hello.cs ---")
+        todos = [ln.strip() for ln in csharp_output.split('\n') if '// TODO' in ln]
+        print(f"\n--- {len(todos)} statement(s) not translated (search Hello.cs for TODO) ---")
+        for t in todos:
+            print("   " + t)
     except FileNotFoundError:
         print("Error: Could not find hello.cbl")
