@@ -17,10 +17,62 @@ def map_pic_to_csharp(pic):
 def add_decimal_suffix(expr):
     return re.sub(r'(?<![\w.])(\d+\.\d+)(?![\w.])', r'\1M', expr)
 
+def rewrite_text_order(cond):
+    """C# can't order strings with < > <= >=. COBOL compares text by padding the shorter side with spaces."""
+    lits = []
+
+    def _mask(m):                                   # hide string literals so their contents are never touched
+        lits.append(m.group(0))
+        return f"\x01{len(lits) - 1}\x01"
+
+    masked = re.sub(r'"[^"]*"', _mask, cond)
+    opnd = (r'(?:\x01\d+\x01'
+            r'|REC_\w+\.Get\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)'
+            r'|[A-Za-z_]\w*)')
+
+    def _is_text(tok):
+        return tok.startswith('\x01') or '.Get(' in tok or tok.upper() in PROP_MAP
+
+    def _r(m):
+        l, op, r = m.group('l'), m.group('op'), m.group('r')
+        if _is_text(l) or _is_text(r):
+            return f"CobolHelpers.Cmp({l}, {r}) {op} 0"
+        return m.group(0)                           # plain numbers: leave alone
+
+    masked = re.sub(rf'(?<![\w.])(?P<l>{opnd})\s*(?P<op><=|>=|<|>)\s*(?P<r>{opnd})', _r, masked)
+    return re.sub(r'\x01(\d+)\x01', lambda m: lits[int(m.group(1))], masked)
+
+def fix_not(cond):
+    """COBOL NOT in conditions: NOT cond-name, NOT (..), NOT a = b, and a NOT > b. Quoted text is left alone."""
+    lits = []
+
+    def _mask(m):
+        lits.append(m.group(0))
+        return f"\x01{len(lits) - 1}\x01"
+
+    c = re.sub(r"'[^']*'|\"[^\"]*\"", _mask, cond)
+    c = re.sub(r'\bNOT\s*>=', '<', c, flags=re.IGNORECASE)          # a NOT >= b  ->  a < b
+    c = re.sub(r'\bNOT\s*<=', '>', c, flags=re.IGNORECASE)
+    c = re.sub(r'\bNOT\s*>(?!=)', '<=', c, flags=re.IGNORECASE)      # a NOT > b   ->  a <= b
+    c = re.sub(r'\bNOT\s*<(?!=)', '>=', c, flags=re.IGNORECASE)
+    c = re.sub(r'\bNOT\s*={1,2}', '!=', c, flags=re.IGNORECASE)      # a NOT = b   ->  a != b
+    opnd = (r'(?:\x01\d+\x01'
+            r'|REC_\w+\.Get\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)'
+            r'|-?\d+(?:\.\d+)?M?'
+            r'|[A-Za-z_]\w*(?:\[[^\]]*\])?)')
+    c = re.sub(rf'\bNOT\s+({opnd}\s*(?:==|!=|<=|>=|<|>)\s*{opnd})', r'!(\1)', c, flags=re.IGNORECASE)
+    c = re.sub(r'\bNOT\s*\(', '!(', c, flags=re.IGNORECASE)          # NOT ( ... )
+    c = re.sub(r'\bNOT\s+(?=[A-Za-z_])', '!', c, flags=re.IGNORECASE)  # NOT cond-name
+    return re.sub(r'\x01(\d+)\x01', lambda m: lits[int(m.group(1))], c)
+
 def pad_text_compares(cond):
     """COBOL pads the shorter side with spaces when comparing text, so pad literals to the field's length."""
+    cond = fix_not(cond)
     def _pad(name, lit):
         info = PROP_MAP.get(name.upper())
+        if lit in (r'\0', r'\u00FF'):               # LOW-VALUES / HIGH-VALUES: repeat to the field's length
+            n = info[2] if info else LEN_MAP.get(name.upper())
+            return lit * n if n else lit
         if info and len(lit) < info[2]:
             return lit.ljust(info[2])
         return lit
@@ -28,7 +80,7 @@ def pad_text_compares(cond):
                   lambda m: f'{m.group(1)} {m.group(2)} "{_pad(m.group(1), m.group(3))}"', cond)
     cond = re.sub(r'"([^"]*)"\s*(==|!=)\s*([A-Za-z][A-Za-z0-9_]*)\b',
                   lambda m: f'"{_pad(m.group(3), m.group(1))}" {m.group(2)} {m.group(3)}', cond)
-    return cond
+    return rewrite_text_order(cond)
 
 def normalize_strings(text):
     def _replace(m):
@@ -42,6 +94,8 @@ def replace_figurative_constants(text):
     text = re.sub(r'\bZERO\b', '0', text, flags=re.IGNORECASE)
     text = re.sub(r'\bSPACES\b', '" "', text, flags=re.IGNORECASE)
     text = re.sub(r'\bSPACE\b', '" "', text, flags=re.IGNORECASE)
+    text = re.sub(r'(?<![\w-])LOW[-_]VALUES?(?![\w-])', lambda m: '"\\0"', text, flags=re.IGNORECASE)
+    text = re.sub(r'(?<![\w-])HIGH[-_]VALUES?(?![\w-])', lambda m: '"\\u00FF"', text, flags=re.IGNORECASE)
     return text
 
 def build_display_expr(content):
@@ -76,6 +130,15 @@ def build_display_expr(content):
     if len(parts) == 1:
         return parts[0]
     return " + ".join(parts)
+
+def drop_qualifiers(text):
+    """X OF Y [OF Z] name qualification: keep the leaf name X (assumes leaf names are unique). Quoted text is untouched."""
+    parts = re.split(r"('[^']*'|\"[^\"]*\")", text)
+    for i in range(0, len(parts), 2):             # even indexes are outside quotes
+        parts[i] = re.sub(
+            r'(?<![A-Za-z0-9-])((?!LENGTH\b|ADDRESS\b)[A-Za-z][A-Za-z0-9-]*)(?:\s+OF\s+[A-Za-z][A-Za-z0-9-]*)+',
+            r'\1', parts[i], flags=re.IGNORECASE)
+    return ''.join(parts)
 
 def hyphens_to_underscores(text):
     """COBOL names use hyphens (WS-DATE); literals and arithmetic minus must be left alone."""
@@ -260,15 +323,40 @@ INIT_MAP = {}
 NUM_MAP = {}
 TYPE_MAP = {}
 COND88 = {}
+LEN_MAP = {}   # text field/group name -> size in bytes (used to fill figurative constants)
+DFHRESP_VALUES = {   # CICS response codes (EIBRESP values)
+    'NORMAL': 0, 'ERROR': 1, 'EOF': 4, 'NOTFND': 13, 'DUPREC': 14, 'DUPKEY': 15, 'INVREQ': 16,
+    'IOERR': 17, 'NOSPACE': 18, 'NOTOPEN': 19, 'ENDFILE': 20, 'ILLOGIC': 21, 'LENGERR': 22,
+    'QZERO': 23, 'ITEMERR': 26, 'PGMIDERR': 27, 'MAPFAIL': 36, 'INVMPSZ': 38, 'NOTAUTH': 70,
+    'DISABLED': 84,
+}
+AID_CHARS = {'DFHENTER': "'", 'DFHCLEAR': '_', 'DFHPA1': '%', 'DFHPA2': '>', 'DFHPA3': ','}   # DFHAID copybook keys
+for _i, _ch in enumerate("123456789:#@ABCDEFGHI", 1):
+    AID_CHARS[f'DFHPF{_i}'] = _ch
+AID_CHARS.update({'DFHPF22': '\u00A2', 'DFHPF23': '.', 'DFHPF24': '<'})
 SIGN_STYLE = "leading"   # how DISPLAY shows a signed number: "leading" (+005 / -005) or "overpunch" (IBM style: sign folded into the last digit)
+FIGURATIVE = {   # figurative constant -> the C# char it repeats
+    'SPACE': "' '", 'SPACES': "' '", 'ZERO': "'0'", 'ZEROS': "'0'", 'ZEROES': "'0'",
+    'LOW-VALUE': "'\\0'", 'LOW-VALUES': "'\\0'", 'HIGH-VALUE': "'\\u00FF'", 'HIGH-VALUES': "'\\u00FF'",
+    'QUOTE': "'\"'", 'QUOTES': "'\"'",
+}
 def refmod_to_get(text):
     """Replace NAME(start:len) slice reads with REC_x.Get(...) when NAME is buffer-backed."""
     def _fix(s):
         return re.sub(r'(?<=\w)-(?=\w)', '_', s.strip())
     def _r(m):
-        info = PROP_MAP.get(m.group(1).replace('-', '_').upper())
-        if not info:
-            return m.group(0)
+        nm = m.group(1).replace('-', '_')
+        info = PROP_MAP.get(nm.upper())
+        if not info:                                   # not buffer-backed (stub or plain numeric): slice its text
+            num = NUM_MAP.get(nm.upper())
+            if num and len(num) > 3 and num[3]:
+                src = f'CobolHelpers.FmtNumS({nm}, {num[0]}, {num[1]}, {"true" if SIGN_STYLE == "overpunch" else "false"})'
+            elif num:
+                src = f'CobolHelpers.FmtNum({nm}, {num[0]}, {num[1]})'
+            else:
+                src = nm
+            st, ln2 = _fix(m.group(2)), _fix(m.group(3))
+            return f"CobolHelpers.Slice({src}, (int)({st}), (int)({ln2 if ln2 else -1}))"
         rec, off, fld_len = info
         start, ln = _fix(m.group(2)), _fix(m.group(3))
         length = ln if ln else f"{fld_len} - ({start}) + 1"
@@ -344,6 +432,24 @@ def build_num_map(fields):
         out[f['name'].replace('-', '_').upper()] = (left.count('9'), right.count('9'), map_pic_to_csharp(pic), 'S' in p)
     return out
 
+def build_len_map(fields):
+    """Text fields and groups (not inside OCCURS): NAME -> size in bytes."""
+    out = {}
+    for f in fields:
+        if f['name'] == 'FILLER' or f['in_occurs']:
+            continue
+        pic = f['pic']
+        if pic is None or 'X' in pic.upper() or 'A' in pic.upper():
+            out[f['name'].replace('-', '_').upper()] = f['size']
+    return out
+
+def cics_names(text):
+    """DFHRESP(NAME) -> its numeric code. An unknown name becomes DFHRESP_NAME, so the C# build names it loudly."""
+    def _r(m):
+        nm = m.group(1).upper()
+        return str(DFHRESP_VALUES[nm]) if nm in DFHRESP_VALUES else "DFHRESP_" + nm.replace('-', '_')
+    return re.sub(r'\bDFHRESP\s*\(\s*([A-Za-z0-9-]+)\s*\)', _r, text, flags=re.IGNORECASE)
+
 def fit_expr(expr, info):
     """C# call that fits a value into a numeric field; signed fields keep their sign."""
     fn = "FitS" if len(info) > 3 and info[3] else "Fit"
@@ -369,19 +475,101 @@ def store_stmt(tgt_raw, expr):
         return f"{tgt} = {cast}{fit_expr(expr, info)};"
     return f"{tgt} = {cast}({expr});"
 
+def expand_abbreviated(cond):
+    """COBOL lets a condition omit repeated parts: X = A OR B means X = A OR X = B, and X > 5 AND < 9 means
+    X > 5 AND X < 9. Only literals, numbers and figurative constants count as omitted-subject operands."""
+    c = cond
+    wb, we = r'(?<![\w-])', r'(?![\w-])'          # word edges that also respect hyphenated names
+    for pat, rep in (
+        (wb + r'GREATER(?:\s+THAN)?\s+OR\s+EQUAL(?:\s+TO)?' + we, '>='),
+        (wb + r'LESS(?:\s+THAN)?\s+OR\s+EQUAL(?:\s+TO)?' + we, '<='),
+        (wb + r'GREATER(?:\s+THAN)?' + we, '>'),
+        (wb + r'LESS(?:\s+THAN)?' + we, '<'),
+        (wb + r'NOT\s+EQUAL(?:\s+TO)?' + we, 'NOT ='),
+        (wb + r'EQUAL(?:\s+TO)?' + we, '='),
+        (wb + r'IS\s+(?=NOT' + we + r'|[<>=])', ''),
+    ):
+        c = re.sub(pat, rep, c, flags=re.IGNORECASE)
+    spans = [(m.group(0), m.start(), m.end())
+             for m in re.finditer(r"[()]|<=|>=|<>|[=<>]|[^\s()=<>]+", c)]
+    ops = {'=', '<>', '<', '>', '<=', '>='}
+    fig = {'SPACE', 'SPACES', 'ZERO', 'ZEROS', 'ZEROES', 'LOW-VALUE', 'LOW-VALUES',
+           'HIGH-VALUE', 'HIGH-VALUES', 'QUOTE', 'QUOTES'}
+    n = len(spans)
+
+    def bare(t):
+        return t.startswith('\x01') or re.fullmatch(r'-?\d+(?:\.\d+)?', t) is not None or t.upper() in fig
+
+    def subject_start(end_i):
+        k = end_i
+        if spans[end_i][0] == ')':                      # subscript or slice: NAME ( ... )
+            depth, j = 0, end_i
+            while j >= 0:
+                if spans[j][0] == ')':
+                    depth += 1
+                elif spans[j][0] == '(':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j -= 1
+            if j < 1:
+                return None
+            k = j - 1
+        name = spans[k][0]
+        if name in ops or name in ('(', ')') or name.upper() in ('AND', 'OR', 'NOT'):
+            return None
+        if k >= 1 and spans[k - 1][0] in ('+', '-', '*', '/'):   # arithmetic subject: leave it alone
+            return None
+        return k
+
+    inserts, subj = [], None
+    for i, (t, s, e) in enumerate(spans):
+        if t in ops:
+            neg = i >= 1 and spans[i - 1][0].upper() == 'NOT'
+            end_i = i - 2 if neg else i - 1
+            prev = spans[end_i][0].upper() if end_i >= 0 else ''
+            if prev in ('AND', 'OR') and subj is not None:      # subject omitted: keep it, take the new operator
+                subj = (subj[0], ('NOT ' if neg else '') + t)
+            else:
+                subj = None
+                if end_i >= 0:
+                    st = subject_start(end_i)
+                    if st is not None:
+                        subj = (c[spans[st][1]:spans[end_i][2]], ('NOT ' if neg else '') + t)
+        elif t.upper() in ('AND', 'OR') and subj is not None and i + 1 < n:
+            nxt = spans[i + 1][0]
+            after = spans[i + 2][0].upper() if i + 2 < n else None
+            if bare(nxt) and (after is None or after in ('AND', 'OR', ')')):
+                inserts.append((spans[i + 1][1], f"{subj[0]} {subj[1]} "))
+            elif nxt in ops or (nxt.upper() == 'NOT' and after in ops):
+                inserts.append((spans[i + 1][1], f"{subj[0]} "))
+    for pos, txt in reversed(inserts):
+        c = c[:pos] + txt + c[pos:]
+    return c
+
 def convert_cond(cond):
-    """COBOL condition text -> C# condition (same rules the IF handler uses)."""
-    cond = hyphens_to_underscores(cond.rstrip('.'))
-    cond = rewrite_class_conditions(cond)
-    cond = replace_figurative_constants(cond)
-    cond = cond.replace(' NOT = ', ' != ').replace(' NOT EQUAL TO ', ' != ')
-    cond = cond.replace(' EQUAL TO ', ' == ')
-    cond = re.sub(r'(?<![<>!=])=(?!=)', '==', cond)
-    cond = re.sub(r'\bAND\b', '&&', cond)
-    cond = re.sub(r'\bOR\b', '||', cond)
-    cond = rewrite_subscripts(cond)
-    cond = normalize_strings(cond)
-    return cond
+    """COBOL condition text -> C# condition. Quoted text is hidden while the keywords are rewritten,
+    so text like 'BREAD AND BUTTER', 'A=B' or 'X (Y)' is never touched."""
+    lits = []
+
+    def _mask(m):
+        lits.append(m.group(0))
+        return f"\x01{len(lits) - 1}\x01"
+
+    c = re.sub(r"'[^']*'|\"[^\"]*\"", _mask, cond.strip().rstrip('.'))
+    c = cics_names(c)
+    c = expand_abbreviated(c)
+    c = hyphens_to_underscores(c)
+    c = rewrite_class_conditions(c)
+    c = replace_figurative_constants(c)
+    c = c.replace(' NOT = ', ' != ').replace(' NOT EQUAL TO ', ' != ')
+    c = c.replace(' EQUAL TO ', ' == ')
+    c = re.sub(r'(?<![<>!=])=(?!=)', '==', c)
+    c = re.sub(r'\bAND\b', '&&', c)
+    c = re.sub(r'\bOR\b', '||', c)
+    c = rewrite_subscripts(c)
+    c = re.sub(r'\x01(\d+)\x01', lambda m: lits[int(m.group(1))], c)   # put the quoted text back
+    return normalize_strings(c)
 
 def translate_cobol_to_csharp(cobol_code):
     lines = cobol_code.split('\n')
@@ -397,6 +585,7 @@ def translate_cobol_to_csharp(cobol_code):
     merged = []
     in_proc = False
     last_idx = None   # index in merged of the last real (non-comment, non-blank) line
+    in_exec = False   # True while inside an EXEC ... END-EXEC block
     for ln in lines:
         body = ln[7:] if (len(ln) > 7 and ln[:6].strip().isdigit()) else ln
         s = body.strip()
@@ -406,7 +595,15 @@ def translate_cobol_to_csharp(cobol_code):
         is_blank_or_comment = (not s) or s.startswith('*')
         is_area_a = len(ln) > 7 and ln[7] != ' '          # paragraph headers start in Area A
         first = up.split(None, 1)[0].rstrip('.') if up else ''
-        starts_stmt = first in STMT_STARTERS or first.startswith('END-')
+        starts_stmt = first in STMT_STARTERS or first.startswith('END-') or first == 'EXEC'
+        if in_exec and last_idx is not None and not is_blank_or_comment:
+            # inside EXEC ... END-EXEC every line belongs to the one EXEC statement
+            merged[last_idx] = merged[last_idx].rstrip() + ' ' + s
+            if 'END-EXEC' in up:
+                in_exec = False
+            continue
+        if in_proc and first == 'EXEC' and 'END-EXEC' not in up:
+            in_exec = True
         if (in_proc and last_idx is not None and not is_blank_or_comment and not is_area_a
                 and not starts_stmt and "PROCEDURE DIVISION" not in up):
             merged[last_idx] = merged[last_idx].rstrip() + ' ' + s
@@ -415,11 +612,12 @@ def translate_cobol_to_csharp(cobol_code):
             if not is_blank_or_comment:
                 last_idx = len(merged) - 1
     lines = merged
-    global PROP_MAP, INIT_MAP, NUM_MAP
+    global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP
     layout_fields = compute_layout(cobol_code)
     prop_map = PROP_MAP = build_prop_map(layout_fields)
     INIT_MAP = build_init_map(layout_fields)
     NUM_MAP = build_num_map(layout_fields)
+    LEN_MAP = build_len_map(layout_fields)
 
     csharp_vars = []
     paragraphs = []
@@ -455,6 +653,9 @@ def translate_cobol_to_csharp(cobol_code):
 
         if not stripped or stripped.startswith('*'):
             continue
+
+        if current_section == "PROCEDURE" and not stripped.upper().startswith("EXEC"):
+            stripped = drop_qualifiers(stripped)
 
         upper = stripped.upper()
 
@@ -542,9 +743,14 @@ def translate_cobol_to_csharp(cobol_code):
                         init = ""
                         if value:
                             v = value.strip().rstrip('.')
-                            if cs_type == "string":
+                            fig = FIGURATIVE.get(re.sub(r'^ALL\s+', '', v, flags=re.IGNORECASE).upper())
+                            if fig and cs_type == "string":
+                                init = f" = new string({fig}, {pic_bytes(pic, usage)})"
+                            elif fig == "'0'" and cs_type in ("int", "long", "decimal"):
+                                init = " = 0"
+                            elif cs_type == "string":
                                 init = f" = {normalize_strings(v)}"
-                            elif cs_type == "int":
+                            elif cs_type in ("int", "long"):
                                 init = f" = {v}"
                             elif cs_type == "decimal":
                                 init = f" = {add_decimal_suffix(v)}"
@@ -593,17 +799,7 @@ def translate_cobol_to_csharp(cobol_code):
                     referenced_names.add(tok.replace('-', '_'))
 
             if stripped.startswith("IF "):
-                cond = stripped[3:].strip().rstrip('.')
-                cond = hyphens_to_underscores(cond)
-                cond = rewrite_class_conditions(cond)
-                cond = replace_figurative_constants(cond)
-                cond = cond.replace(' NOT = ', ' != ').replace(' NOT EQUAL TO ', ' != ')
-                cond = cond.replace(' EQUAL TO ', ' == ')
-                cond = re.sub(r'(?<![<>!=])=(?!=)', '==', cond)
-                cond = re.sub(r'\bAND\b', '&&', cond)
-                cond = re.sub(r'\bOR\b', '||', cond)
-                cond = rewrite_subscripts(cond)
-                cond = normalize_strings(cond)
+                cond = convert_cond(stripped[3:].strip())
                 collect_names(stripped)
                 emit(f"            if ({cond}) {{")
                 continue
@@ -700,17 +896,7 @@ def translate_cobol_to_csharp(cobol_code):
 
             m_until = re.match(r'PERFORM\s+UNTIL\s+(.+)', stripped, re.IGNORECASE)
             if m_until:
-                cond = hyphens_to_underscores(m_until.group(1).strip().rstrip('.'))
-                cond = rewrite_class_conditions(cond)
-                cond = replace_figurative_constants(cond)
-                cond = cond.replace(' NOT = ', ' != ').replace(' NOT EQUAL TO ', ' != ')
-                cond = cond.replace(' EQUAL TO ', ' == ')
-                cond = re.sub(r'(?<![<>!=])=(?!=)', '==', cond)
-                cond = f"!({cond})"
-                cond = re.sub(r'\bAND\b', '&&', cond)
-                cond = re.sub(r'\bOR\b', '||', cond)
-                cond = rewrite_subscripts(cond)
-                cond = normalize_strings(cond)
+                cond = f"!({convert_cond(m_until.group(1).strip())})"
                 collect_names(stripped)
                 emit(f"            while ({cond}) {{")
                 continue
@@ -789,12 +975,23 @@ def translate_cobol_to_csharp(cobol_code):
                 emit(f"            {cs_target} = {expr};")
                 continue
 
-            m = re.match(r'MOVE\s+(.+?)\s+TO\s+(.+)\.?$', stripped, re.IGNORECASE)
+            mv_lits = []
+            mv_masked = re.sub(r"'[^']*'|\"[^\"]*\"",
+                               lambda x: (mv_lits.append(x.group(0)) or f"\x01{len(mv_lits) - 1}\x01"), stripped)
+            m = re.match(r'MOVE\s+(.+?)\s+TO\s+(.+)\.?$', mv_masked, re.IGNORECASE)
             if m:
-                val, targets = m.groups()
+                val, targets = (re.sub(r'\x01(\d+)\x01', lambda x: mv_lits[int(x.group(1))], g) for g in m.groups())
                 val = val.strip()
                 target_list = [t.strip() for t in re.split(r'[\s,]+', targets) if t.strip()]
-                if val.startswith("'") or val.startswith('"'):
+                fig_ch = FIGURATIVE.get(re.sub(r'^ALL\s+', '', val, flags=re.IGNORECASE).upper())
+                if re.fullmatch(r'FUNCTION\s+CURRENT-DATE', val, re.IGNORECASE):
+                    val_norm = "CobolHelpers.CurrentDate()"
+                elif re.fullmatch(r'DFHRESP\s*\(\s*[A-Za-z0-9-]+\s*\)', val, re.IGNORECASE):
+                    val_norm = cics_names(val)
+                elif re.match(r'FUNCTION\s', val, re.IGNORECASE):
+                    emit(f"            // TODO: {stripped}")
+                    continue
+                elif val.startswith("'") or val.startswith('"'):
                     val_norm = normalize_strings(val)
                 elif re.fullmatch(r'-?\d+(\.\d+)?', val):
                     val_norm = add_decimal_suffix(val) if '.' in val else val
@@ -820,6 +1017,10 @@ def translate_cobol_to_csharp(cobol_code):
                         continue
                     tgt = rewrite_subscripts(tgt)
                     if not tgt:
+                        continue
+                    flen = LEN_MAP.get(tgt.upper())
+                    if fig_ch and flen and not NUM_MAP.get(tgt.upper()):
+                        emit(f"            {tgt} = new string({fig_ch}, {flen});")
                         continue
                     info = NUM_MAP.get(tgt.upper())
                     if info and not val_norm.startswith('"'):
@@ -1061,6 +1262,13 @@ def translate_cobol_to_csharp(cobol_code):
                     emit(f"            {tgt} = {cast if info else ''}{val};")
                 continue
 
+            # --- EXEC CICS RETURN / XCTL: the task ends here, control never falls into the next paragraph ---
+            m_cx = re.match(r'EXEC\s+CICS\s+(RETURN|XCTL)\b(.*?)\s*END-EXEC\.?$', stripped, re.IGNORECASE)
+            if m_cx:
+                emit(f"            // TODO (task ends here, {m_cx.group(1).upper()} not emulated): {m_cx.group(2).strip()}")
+                emit("            Environment.Exit(0);")
+                continue
+            
             if stripped.rstrip('.') == "STOP RUN":
                 emit("            Environment.Exit(0);"); continue
             if stripped.rstrip('.') == "GOBACK":
@@ -1130,6 +1338,23 @@ def translate_cobol_to_csharp(cobol_code):
     csharp_code += emit_record_buffers(layout)
     csharp_code += "    // --- Variables ---\n"
     csharp_code += "\n".join(csharp_vars) + "\n\n"
+    cics_decl = set()
+    cics_lines = []
+    if 'EIBAID' not in declared_names and re.search(r'(?<![\w-])EIBAID(?![\w-])', cobol_code, re.IGNORECASE):
+        cics_lines.append('        public static string EIBAID = " ";')
+        cics_decl.add('EIBAID')
+    if 'EIBCALEN' not in declared_names and re.search(r'(?<![\w-])EIBCALEN(?![\w-])', cobol_code, re.IGNORECASE):
+        cics_lines.append('        public static int EIBCALEN = 0;')
+        cics_decl.add('EIBCALEN')
+    for nm in sorted(AID_CHARS):
+        if re.search(rf'(?<![\w-]){nm}(?![\w-])', cobol_code, re.IGNORECASE):
+            ch = AID_CHARS[nm]
+            lit = ch if ord(ch) < 128 else f"\\u{ord(ch):04X}"
+            cics_lines.append(f'        public static readonly string {nm} = "{lit}";')
+            cics_decl.add(nm)
+    if cics_lines:
+        csharp_code += "    // --- CICS built-ins (EIB fields and DFHAID attention keys) ---\n"
+        csharp_code += "\n".join(cics_lines) + "\n\n"
 
     unknown = sorted(referenced_names - declared_names)
     banned = {
@@ -1151,7 +1376,8 @@ def translate_cobol_to_csharp(cobol_code):
                if n not in banned
                and not re.match(r'^P_\d', n)
                and not n.isdigit()
-               and n not in para_names]
+               and n not in para_names
+               and n not in cics_decl]
     if unknown:
         csharp_code += "    // --- Auto-declared unknowns (dynamic stub) ---\n"
         for u in unknown:
@@ -1201,6 +1427,31 @@ def translate_cobol_to_csharp(cobol_code):
 """
     csharp_code += """public static class CobolHelpers {
     public static string CobolStr(object o) => o == null ? "" : o.ToString();
+    public static string Slice(object o, int start, int len) {
+        string s = o == null ? "" : o.ToString();
+        int from = start - 1;
+        if (len < 0) len = Math.Max(0, s.Length - from);
+        var sb = new System.Text.StringBuilder(len);
+        for (int i = 0; i < len; i++) { int k = from + i; sb.Append(k >= 0 && k < s.Length ? s[k] : ' '); }
+        return sb.ToString();
+    }
+    public static string CurrentDate() {
+        var n = DateTimeOffset.Now;
+        var ic = System.Globalization.CultureInfo.InvariantCulture;
+        var off = n.Offset;
+        return n.ToString("yyyyMMddHHmmss", ic) + (n.Millisecond / 10).ToString("00", ic)
+             + (off < TimeSpan.Zero ? "-" : "+")
+             + Math.Abs(off.Hours).ToString("00", ic) + Math.Abs(off.Minutes).ToString("00", ic);
+    }
+    public static int Cmp(string a, string b) {
+        a = a ?? ""; b = b ?? "";
+        int n = Math.Max(a.Length, b.Length);
+        for (int i = 0; i < n; i++) {
+            char x = i < a.Length ? a[i] : ' ', y = i < b.Length ? b[i] : ' ';
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
     public static string SysInfo(string kind) {
         var n = DateTime.Now;
         var ic = System.Globalization.CultureInfo.InvariantCulture;
@@ -1360,5 +1611,13 @@ if __name__ == "__main__":
         print(f"\n--- {len(todos)} statement(s) not translated (search Hello.cs for TODO) ---")
         for t in todos:
             print("   " + t)
+        seen = {}
+        for fld in compute_layout(cobol_source):
+            if fld['name'] != 'FILLER':
+                seen.setdefault(fld['name'], []).append(fld['root'])
+        for nm, roots in seen.items():
+            if len(roots) > 1:
+                print(f"WARNING: field {nm} is declared {len(roots)} times (in {', '.join(roots)}); "
+                      f"OF qualification is dropped, so only the first declaration is used")
     except FileNotFoundError:
         print("Error: Could not find hello.cbl")

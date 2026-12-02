@@ -1,0 +1,14 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CURDATE.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-CD    PIC X(21).
+       01 WS-YY    PIC X(2).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           MOVE FUNCTION CURRENT-DATE TO WS-CD.
+           DISPLAY "CENTURY=[" WS-CD(1:2) "]".
+           DISPLAY "SIGN=[" WS-CD(17:1) "]".
+           DISPLAY "ZONE=[" WS-CD(18:4) "]".
+           MOVE FUNCTION LOWER-CASE("AB") TO WS-YY.
+           STOP RUN.

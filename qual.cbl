@@ -1,0 +1,19 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. QUALTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 CUST-REC.
+          05 CUST-NAME    PIC X(06).
+          05 CUST-CITY    PIC X(06).
+       PROCEDURE DIVISION.
+           MOVE 'ANNA' TO CUST-NAME OF CUST-REC.
+           MOVE 'PUNE' TO CUST-CITY OF CUST-REC.
+           DISPLAY 'NAME: [' CUST-NAME OF CUST-REC ']'.
+           DISPLAY 'NOTE: LENGTH OF RECORD'.
+           IF CUST-CITY OF CUST-REC = 'PUNE'
+               DISPLAY 'CITY IS PUNE'
+           END-IF.
+           MOVE SPACES TO CUST-NAME OF CUST-REC
+                          CUST-CITY OF CUST-REC.
+           DISPLAY 'BLANK: [' CUST-REC ']'.
+           STOP RUN.
