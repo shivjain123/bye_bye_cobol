@@ -4,13 +4,13 @@ using System;
 
 public class CobolProgram {
     // --- Record layouts: @offset len bytes (calculated from the DATA DIVISION) ---
-    //   01 REPREC  @0 len 93
+    //   01 REPREC  @0 len 119
     //     05 ACCT-NO-O  @0 len 8
-    //     05 ACCT-LIMIT-O  @8 len 0
-    //     05 ACCT-BALANCE-O  @8 len 0
-    //     05 ACCT-LASTN-O  @8 len 20
-    //     05 ACCT-FIRSTN-O  @28 len 15
-    //     05 ACCT-COMMENT-O  @43 len 50
+    //     05 ACCT-LIMIT-O  @8 len 13
+    //     05 ACCT-BALANCE-O  @21 len 13
+    //     05 ACCT-LASTN-O  @34 len 20
+    //     05 ACCT-FIRSTN-O  @54 len 15
+    //     05 ACCT-COMMENT-O  @69 len 50
     //   01 ERROR-MESSAGE  @0 len 1322
     //     02 ERROR-LEN  @0 len 2
     //     02 ERROR-TEXT  @2 len 1320 OCCURS 10 (x132)
@@ -30,7 +30,7 @@ public class CobolProgram {
     //     02 ACCT-COMMENT  @120 len 50
 
     // --- Record buffers: one per 01-level record (REDEFINES shares the same buffer) ---
-    public static CobolRecord REC_REPREC = new CobolRecord(93);
+    public static CobolRecord REC_REPREC = new CobolRecord(119);
     public static CobolRecord REC_ERROR_MESSAGE = new CobolRecord(1322);
     public static CobolRecord REC_ERROR_TEXT_LEN = new CobolRecord(4);
     public static CobolRecord REC_ERROR_TEXT_HBOUND = new CobolRecord(4);
@@ -38,18 +38,18 @@ public class CobolProgram {
     public static CobolRecord REC_CUSTOMER_RECORD = new CobolRecord(170);
 
     // --- Variables ---
-        public static string REPREC { get => REC_REPREC.Get(0, 93); set => REC_REPREC.Set(0, 93, value); }
+        public static string REPREC { get => REC_REPREC.Get(0, 119); set => REC_REPREC.Set(0, 119, value); }
         public static string ACCT_NO_O { get => REC_REPREC.Get(0, 8); set => REC_REPREC.Set(0, 8, value); }
-        public static string ACCT_LIMIT_O { get => REC_REPREC.Get(8, 0); set => REC_REPREC.Set(8, 0, value); }
-        public static string ACCT_BALANCE_O { get => REC_REPREC.Get(8, 0); set => REC_REPREC.Set(8, 0, value); }
-        public static string ACCT_LASTN_O { get => REC_REPREC.Get(8, 20); set => REC_REPREC.Set(8, 20, value); }
-        public static string ACCT_FIRSTN_O { get => REC_REPREC.Get(28, 15); set => REC_REPREC.Set(28, 15, value); }
-        public static string ACCT_COMMENT_O { get => REC_REPREC.Get(43, 50); set => REC_REPREC.Set(43, 50, value); }
+        public static string ACCT_LIMIT_O { get => REC_REPREC.Get(8, 13); set => REC_REPREC.Set(8, 13, value); }
+        public static string ACCT_BALANCE_O { get => REC_REPREC.Get(21, 13); set => REC_REPREC.Set(21, 13, value); }
+        public static string ACCT_LASTN_O { get => REC_REPREC.Get(34, 20); set => REC_REPREC.Set(34, 20, value); }
+        public static string ACCT_FIRSTN_O { get => REC_REPREC.Get(54, 15); set => REC_REPREC.Set(54, 15, value); }
+        public static string ACCT_COMMENT_O { get => REC_REPREC.Get(69, 50); set => REC_REPREC.Set(69, 50, value); }
         public static string ERROR_MESSAGE { get => REC_ERROR_MESSAGE.Get(0, 1322); set => REC_ERROR_MESSAGE.Set(0, 1322, value); }
         public static int ERROR_LEN = +1320;
         public static string[] ERROR_TEXT = new string[10];
-        public static int[] ERROR_TEXT_LEN = new int[10];
-        public static int[] ERROR_TEXT_HBOUND = new int[10];
+        public static int ERROR_TEXT_LEN = +132;
+        public static int ERROR_TEXT_HBOUND = +10;
         public static string UD_ERROR_MESSAGE = new string(' ', 80);
         public static string CUSTOMER_RECORD { get => REC_CUSTOMER_RECORD.Get(0, 170); set => REC_CUSTOMER_RECORD.Set(0, 170, value); }
         public static string ACCT_NO { get => REC_CUSTOMER_RECORD.Get(0, 8); set => REC_CUSTOMER_RECORD.Set(0, 8, value); }
@@ -62,6 +62,9 @@ public class CobolProgram {
         public static string ACCT_ADDR3 { get => REC_CUSTOMER_RECORD.Get(98, 15); set => REC_CUSTOMER_RECORD.Set(98, 15, value); }
         public static string ACCT_RSRVD { get => REC_CUSTOMER_RECORD.Get(113, 7); set => REC_CUSTOMER_RECORD.Set(113, 7, value); }
         public static string ACCT_COMMENT { get => REC_CUSTOMER_RECORD.Get(120, 50); set => REC_CUSTOMER_RECORD.Set(120, 50, value); }
+
+    // --- Table indexes (INDEXED BY) ---
+        public static int ERROR_INDEX;
 
     // --- Auto-declared unknowns (dynamic stub) ---
         public static dynamic ADVANCING = null;
@@ -84,7 +87,7 @@ public class CobolProgram {
 
     public static void LIST_ALL() {
             // TODO (not translated): EXEC SQL OPEN CUR1 END-EXEC.
-            if (SQLCODE != 0 THEN) {
+            if (SQLCODE != 0) {
             UD_ERROR_MESSAGE = "OPEN CUR1";
             SQL_ERROR_HANDLING();
             }
@@ -92,14 +95,15 @@ public class CobolProgram {
             while (!(SQLCODE != 0)) {
             PRINT_AND_GET1();
             }
-            if (SQLCODE != 100 THEN) {
+            if (SQLCODE != 100) {
             UD_ERROR_MESSAGE = "FETCH CUR1";
             SQL_ERROR_HANDLING();
             }
             // TODO (not translated): EXEC SQL CLOSE CUR1   END-EXEC.
-            if (SQLCODE != 0 THEN) {
+            if (SQLCODE != 0) {
             UD_ERROR_MESSAGE = "CLOSE CUR1";
             SQL_ERROR_HANDLING();
+            }
     }
 
     public static void PRINT_AND_GET1() {
@@ -109,8 +113,8 @@ public class CobolProgram {
 
     public static void PRINT_A_LINE() {
             ACCT_NO_O = ACCT_NO;
-            ACCT_LIMIT_O = ACCT_LIMIT;
-            ACCT_BALANCE_O = ACCT_BALANCE;
+            ACCT_LIMIT_O = CobolHelpers.Edit((decimal)(ACCT_LIMIT), "$$,$$$,$$9.99");
+            ACCT_BALANCE_O = CobolHelpers.Edit((decimal)(ACCT_BALANCE), "$$,$$$,$$9.99");
             ACCT_LASTN_O = ACCT_LASTN;
             ACCT_FIRSTN_O = ACCT_FIRSTN;
             ACCT_COMMENT_O = ACCT_COMMENT;
@@ -118,14 +122,15 @@ public class CobolProgram {
     }
 
     public static void SQL_ERROR_HANDLING() {
-            Console.WriteLine("ERROR AT " + CobolHelpers.CobolStr(FUNCTION) + CobolHelpers.CobolStr(TRIM) + CobolHelpers.CobolStr(UD_ERROR_MESSAGE) + CobolHelpers.CobolStr(TRAILING));
+            Console.WriteLine("ERROR AT " + CobolHelpers.Trim(CobolHelpers.CobolStr(UD_ERROR_MESSAGE), "T", ""));
             // TODO: CALL 'DSNTIAR' USING SQLCA ERROR-MESSAGE ERROR-TEXT-LEN.
             for (ERROR_INDEX = 1; !(ERROR_INDEX > ERROR_TEXT_HBOUND || ERROR_TEXT[(ERROR_INDEX) - 1] == " "); ERROR_INDEX += 1) {
-            Console.WriteLine(CobolHelpers.CobolStr(FUNCTION) + CobolHelpers.CobolStr(TRIM) + CobolHelpers.CobolStr(ERROR_TEXT) + CobolHelpers.CobolStr(ERROR_INDEX) + CobolHelpers.CobolStr(TRAILING));
+            Console.WriteLine(CobolHelpers.Trim(CobolHelpers.CobolStr(ERROR_TEXT[(ERROR_INDEX) - 1]), "T", ""));
             }
             if (SQLCODE != 0 && SQLCODE != 100) {
             RETURN_CODE = 1000;
             Environment.Exit(0);
+            }
     }
 
     public static readonly Action[] PARAS = new Action[] { PROG_START, PROG_END, LIST_ALL, PRINT_AND_GET1, PRINT_A_LINE, SQL_ERROR_HANDLING };
@@ -166,6 +171,75 @@ public sealed class CobolRecord {
 
 public static class CobolHelpers {
     public static string CobolStr(object o) => o == null ? "" : o.ToString();
+    public static string Edit(decimal v, string pic) {
+        pic = (pic ?? "").ToUpperInvariant();
+        string tail = "";
+        if (pic.EndsWith("CR") || pic.EndsWith("DB")) { tail = pic.Substring(pic.Length - 2); pic = pic.Substring(0, pic.Length - 2); }
+        var cs = new System.Collections.Generic.List<char>();
+        int decStart = -1;
+        foreach (char ch in pic) {
+            if (ch == 'V') { if (decStart < 0) decStart = cs.Count; continue; }
+            cs.Add(ch);
+            if (ch == '.' && decStart < 0) decStart = cs.Count;
+        }
+        int n = cs.Count;
+        if (decStart < 0) decStart = n;
+        char fl = (char)0;
+        int flFirst = -1, flLast = -1;
+        for (int i = 0; i < n; i++) {
+            char c = cs[i];
+            if (c != '$' && c != '+' && c != '-') continue;
+            int cnt = 0, last = i;
+            for (int j = i; j < n && (cs[j] == c || cs[j] == ','); j++) if (cs[j] == c) { cnt++; last = j; }
+            if (cnt >= 2) { fl = c; flFirst = i; flLast = last; }
+            break;
+        }
+        var dig = new bool[n];
+        int intPos = 0, decPos = 0;
+        for (int i = 0; i < n; i++) {
+            char c = cs[i];
+            bool d = c == '9' || c == 'Z' || c == '*' || (fl != (char)0 && c == fl && i > flFirst && i <= flLast);
+            dig[i] = d;
+            if (d) { if (i < decStart) intPos++; else decPos++; }
+        }
+        decimal scale = 1;
+        for (int i = 0; i < decPos; i++) scale *= 10;
+        string ds = Math.Truncate(Math.Abs(v) * scale).ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
+        int total = intPos + decPos;
+        ds = ds.PadLeft(total, '0');
+        if (ds.Length > total) ds = ds.Substring(ds.Length - total);
+        bool neg = v < 0 && ds.Trim('0').Length > 0;
+        char fill = cs.Contains('*') ? '*' : ' ';
+        char sgn = fl == '+' ? (neg ? '-' : '+') : fl == '-' ? (neg ? '-' : ' ') : '$';
+        var o = new char[n];
+        int di = 0;
+        bool started = false;
+        for (int i = 0; i < n; i++) {
+            char c = cs[i];
+            if (dig[i]) {
+                char g = ds[di++];
+                if (!started && c != '9' && g == '0') { o[i] = fill; continue; }
+                if (!started) {
+                    started = true;
+                    if (fl != (char)0) { int sp = Math.Min(i - 1, flLast); if (sp >= flFirst) o[sp] = sgn; }
+                }
+                o[i] = g;
+            }
+            else if (fl != (char)0 && c == fl && i == flFirst) o[i] = fill;
+            else if (c == ',') o[i] = started ? ',' : fill;
+            else if (c == 'B') o[i] = ' ';
+            else if (c == '$') o[i] = '$';
+            else if (c == '+') o[i] = neg ? '-' : '+';
+            else if (c == '-') o[i] = neg ? '-' : ' ';
+            else o[i] = c;
+        }
+        return new string(o) + (tail.Length > 0 ? (neg ? tail : "  ") : "");
+    }
+    public static string Trim(string s, string how, string whenEmpty) {
+        s = s ?? "";
+        string r = how == "L" ? s.TrimStart(' ') : how == "T" ? s.TrimEnd(' ') : s.Trim(' ');
+        return r.Length == 0 ? whenEmpty : r;
+    }
     public static string Slice(object o, int start, int len) {
         string s = o == null ? "" : o.ToString();
         int from = start - 1;

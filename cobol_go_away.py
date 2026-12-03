@@ -1,8 +1,25 @@
 #cobol_go_away.py
 import re
 
+PIC_CHARS = r"[A-Z0-9()$,+\-*/]+(?:\.[A-Z0-9()$,+\-*/]+)*"   # a PICTURE string; a period only counts when picture characters follow it
+
+def expand_pic(pic):
+    """9(3) -> 999, upper-cased."""
+    return re.sub(r'(.)\((\d+)\)', lambda m: m.group(1) * int(m.group(2)), pic.upper())
+
+def is_edited_pic(pic):
+    """Numeric-edited picture (Z * $ + - , . B 0 / CR DB): it holds formatted text, not a number."""
+    if not pic:
+        return False
+    p = expand_pic(pic)
+    if 'X' in p or 'A' in p:
+        return False
+    return re.search(r'[Z*$,.+\-B/0]|CR|DB', p) is not None
+
 def map_pic_to_csharp(pic):
     pic = pic.upper()
+    if is_edited_pic(pic):
+        return "string"
     if "X" in pic:
         return "string"
     elif "V" in pic:
@@ -98,9 +115,56 @@ def replace_figurative_constants(text):
     text = re.sub(r'(?<![\w-])HIGH[-_]VALUES?(?![\w-])', lambda m: '"\\u00FF"', text, flags=re.IGNORECASE)
     return text
 
+def split_display_tokens(content):
+    """DISPLAY operands: "text", NAME, NAME(subscript or slice) (a space before the bracket is allowed), FUNCTION NAME(...)."""
+    toks, i, n = [], 0, len(content)
+
+    def past_bracket(j):                      # content[j] is '(': index just after its matching ')'
+        depth = 0
+        while j < n:
+            if content[j] == '(':
+                depth += 1
+            elif content[j] == ')':
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+
+    while i < n:
+        m = re.match(r'"(?:[^"\\]|\\.)*"', content[i:])
+        if m:
+            toks.append(m.group(0))
+            i += m.end()
+            continue
+        m = re.match(r'[A-Za-z0-9_.\-]+', content[i:])
+        if not m:
+            i += 1
+            continue
+        word = m.group(0)
+        j = i + len(word)
+        if word.upper() == 'FUNCTION':
+            m2 = re.match(r'\s*[A-Za-z0-9\-]+\s*', content[j:])
+            if m2 and j + m2.end() < n and content[j + m2.end()] == '(':
+                e = past_bracket(j + m2.end())
+                toks.append(content[i:e])
+                i = e
+                continue
+        k = j
+        while k < n and content[k] == ' ':
+            k += 1
+        if k < n and content[k] == '(':
+            e = past_bracket(k)
+            toks.append(word + content[k:e])      # drops the space before the bracket
+            i = e
+        else:
+            toks.append(word)
+            i = j
+    return toks
+
 def build_display_expr(content):
     content = normalize_strings(content)
-    tokens = re.findall(r'"[^"]*"|[A-Z0-9_.\-]+\([^()]*:[^()]*\)|[A-Z0-9_.\-]+', content, re.IGNORECASE)
+    tokens = split_display_tokens(content)
     if not tokens:
         return None
     parts = []
@@ -112,10 +176,24 @@ def build_display_expr(content):
             parts.append(tok)
         elif re.fullmatch(r'-?\d+(\.\d+)?', tok):
             parts.append(tok + ('M' if '.' in tok else ''))
+        elif re.match(r'FUNCTION\s', tok, re.IGNORECASE):
+            fm = re.fullmatch(r'FUNCTION\s+([A-Za-z0-9\-]+)\s*\((.*)\)', tok, re.IGNORECASE | re.DOTALL)
+            if not fm or fm.group(1).upper() != 'TRIM':
+                return None                    # a FUNCTION we can't emulate: the caller leaves a visible TODO
+            inner = fm.group(2).strip()
+            mm = re.fullmatch(r'(.*?)\s+(LEADING|TRAILING)', inner, re.IGNORECASE | re.DOTALL)
+            arg, how = (mm.group(1), mm.group(2).upper()[0]) if mm else (inner, 'B')
+            arg_expr = build_display_expr(arg)
+            if arg_expr is None:
+                return None
+            parts.append('CobolHelpers.Trim(' + arg_expr + ', "' + how + '", "' + TRIM_ALL_SPACES + '")')
         elif '(' in tok and ':' in tok:
             g = refmod_to_get(tok)
             if g == tok:                       # not buffer-backed: fall back to the whole field
                 g = tok.split('(')[0].replace('-', '_')
+            parts.append(f'CobolHelpers.CobolStr({g})')
+        elif '(' in tok:                       # subscript: NAME(i)
+            g = rewrite_subscripts(hyphens_to_underscores(tok))
             parts.append(f'CobolHelpers.CobolStr({g})')
         else:
             var = tok.replace('-', '_').replace('.', '_')
@@ -187,6 +265,8 @@ def pic_bytes(pic, usage):
         return 8
     if 'X' in p or 'A' in p:
         return len(p)
+    if is_edited_pic(pic):                     # edited picture: every character position is one byte (V, S, P take none)
+        return len(p) - p.count('V') - p.count('S') - p.count('P')
     digits = p.count('9')                      # S and V take no space
     if usage in ("COMP-3", "COMPUTATIONAL-3", "PACKED-DECIMAL"):
         return (digits + 2) // 2               # two digits per byte + sign nibble
@@ -244,7 +324,7 @@ def compute_layout(cobol_code):
         name, rest = m.group(2).upper(), m.group(3)
 
         rd = re.search(r'\bREDEFINES\s+([A-Z0-9-]+)', rest, re.IGNORECASE)
-        pic = re.search(r'\bPIC(?:TURE)?\s+(?:IS\s+)?([A-Z0-9()]+)', rest, re.IGNORECASE)
+        pic = re.search(r'\bPIC(?:TURE)?\s+(?:IS\s+)?(' + PIC_CHARS + r')', rest, re.IGNORECASE)
         usage = re.search(r'\b(COMPUTATIONAL-[0-9]|COMP-[0-9]|PACKED-DECIMAL|COMPUTATIONAL|COMP|BINARY)\b',
                           rest, re.IGNORECASE)
         occ = re.search(r'\bOCCURS\s+(\d+)', rest, re.IGNORECASE)
@@ -324,6 +404,8 @@ NUM_MAP = {}
 TYPE_MAP = {}
 COND88 = {}
 LEN_MAP = {}   # text field/group name -> size in bytes (used to fill figurative constants)
+EDIT_MAP = {}   # numeric-edited field name -> its expanded picture
+TRIM_ALL_SPACES = ""   # what FUNCTION TRIM gives for an all-space argument: "" (zero length) or " " (one space, which some compilers do)
 DFHRESP_VALUES = {   # CICS response codes (EIBRESP values)
     'NORMAL': 0, 'ERROR': 1, 'EOF': 4, 'NOTFND': 13, 'DUPREC': 14, 'DUPKEY': 15, 'INVREQ': 16,
     'IOERR': 17, 'NOSPACE': 18, 'NOTOPEN': 19, 'ENDFILE': 20, 'ILLOGIC': 21, 'LENGERR': 22,
@@ -379,10 +461,10 @@ def build_prop_map(fields):
         if f['occurs'] > 1:
             occurs_levels.append(f['level'])
         pic = f['pic']
-        if (pic is not None and f['name'] != 'FILLER'
+        if (pic is not None and f['name'] != 'FILLER' and not is_edited_pic(pic)
                 and 'X' not in pic.upper() and 'A' not in pic.upper()):
             TYPE_MAP[f['name'].replace('-', '_').upper()] = map_pic_to_csharp(pic)
-        is_text = pic is None or 'X' in pic.upper() or 'A' in pic.upper()   # pic None = group item
+        is_text = pic is None or 'X' in pic.upper() or 'A' in pic.upper() or is_edited_pic(pic)   # pic None = group item
         if is_text and not inside_occurs and f['name'] != 'FILLER':
             props[f['name'].replace('-', '_').upper()] = (root, f['offset'], f['size'])
     return props
@@ -409,6 +491,9 @@ def build_init_map(fields):
             is_text = 'X' in m['pic'].upper() or 'A' in m['pic'].upper()
             if m['in_occurs']:
                 stmts.append(f"Array.Clear({nm}, 0, {nm}.Length);")
+            elif is_edited_pic(m['pic']):          # numeric-edited: INITIALIZE gives the edited zero
+                ep = expand_pic(m['pic'])
+                stmts.append(f'{nm} = CobolHelpers.Edit(0M, "{ep}");')
             elif not is_text:
                 stmts.append(f"{nm} = 0;")
             elif m['has_value']:
@@ -423,7 +508,7 @@ def build_num_map(fields):
     out = {}
     for f in fields:
         pic = f['pic']
-        if pic is None or f['usage'] is not None or f['in_occurs'] or f['name'] == 'FILLER':
+        if pic is None or f['usage'] is not None or f['in_occurs'] or f['name'] == 'FILLER' or is_edited_pic(pic):
             continue
         p = re.sub(r'(.)\((\d+)\)', lambda m: m.group(1) * int(m.group(2)), pic.upper())
         if 'X' in p or 'A' in p:                    # text fields: not numeric
@@ -439,7 +524,7 @@ def build_len_map(fields):
         if f['name'] == 'FILLER' or f['in_occurs']:
             continue
         pic = f['pic']
-        if pic is None or 'X' in pic.upper() or 'A' in pic.upper():
+        if pic is None or 'X' in pic.upper() or 'A' in pic.upper() or is_edited_pic(pic):
             out[f['name'].replace('-', '_').upper()] = f['size']
     return out
 
@@ -449,6 +534,25 @@ def cics_names(text):
         nm = m.group(1).upper()
         return str(DFHRESP_VALUES[nm]) if nm in DFHRESP_VALUES else "DFHRESP_" + nm.replace('-', '_')
     return re.sub(r'\bDFHRESP\s*\(\s*([A-Za-z0-9-]+)\s*\)', _r, text, flags=re.IGNORECASE)
+
+def open_braces(body):
+    """How many C# blocks are still open in a paragraph body (quoted text and comment lines are ignored)."""
+    depth = 0
+    for ln in body:
+        s = ln.strip()
+        if s.startswith('//'):
+            continue
+        s = re.sub(r'"(?:[^"\\]|\\.)*"', '', s)
+        depth += s.count('{') - s.count('}')
+    return depth
+
+def build_edit_map(fields):
+    """Numeric-edited fields: NAME -> expanded picture (9(3) already written out as 999)."""
+    out = {}
+    for f in fields:
+        if f['pic'] and f['name'] != 'FILLER' and not f['in_occurs'] and is_edited_pic(f['pic']):
+            out[f['name'].replace('-', '_').upper()] = expand_pic(f['pic'])
+    return out
 
 def fit_expr(expr, info):
     """C# call that fits a value into a numeric field; signed fields keep their sign."""
@@ -557,6 +661,7 @@ def convert_cond(cond):
         return f"\x01{len(lits) - 1}\x01"
 
     c = re.sub(r"'[^']*'|\"[^\"]*\"", _mask, cond.strip().rstrip('.'))
+    c = re.sub(r'(?<![\w-])THEN\s*$', '', c, flags=re.IGNORECASE).rstrip()   # IF cond THEN
     c = cics_names(c)
     c = expand_abbreviated(c)
     c = hyphens_to_underscores(c)
@@ -612,12 +717,13 @@ def translate_cobol_to_csharp(cobol_code):
             if not is_blank_or_comment:
                 last_idx = len(merged) - 1
     lines = merged
-    global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP
+    global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP
     layout_fields = compute_layout(cobol_code)
     prop_map = PROP_MAP = build_prop_map(layout_fields)
     INIT_MAP = build_init_map(layout_fields)
     NUM_MAP = build_num_map(layout_fields)
     LEN_MAP = build_len_map(layout_fields)
+    EDIT_MAP = build_edit_map(layout_fields)
 
     csharp_vars = []
     paragraphs = []
@@ -632,6 +738,7 @@ def translate_cobol_to_csharp(cobol_code):
     last_data_name = None  # most recent non-88 variable, used as the parent of 88-levels
     eval_stack = []        # open EVALUATE statements (they can nest)
     loop_counter = [0]     # numbers generated for-loops so nested ones get distinct names
+    pending_period = False   # the previous statement ended with a period: it must close every open IF/loop/EVALUATE
     occurs_depth = 0    # nesting depth
 
     RESERVED_STATEMENTS = {
@@ -710,6 +817,8 @@ def translate_cobol_to_csharp(cobol_code):
                 continue
 
             level_int = int(m_head.group(1))
+            if level_int == 77:
+                level_int = 1          # a 77 is standalone: it closes any open group / OCCURS table
             head_name = m_head.group(2).replace('-', '_')
             last_data_name = head_name
 
@@ -724,10 +833,11 @@ def translate_cobol_to_csharp(cobol_code):
 
             # strip the OCCURS clause so the big regex below can still match PIC lines
             decl = re.sub(r'\s+OCCURS\s+\d+(\s+TIMES)?', '', stripped, flags=re.IGNORECASE)
+            decl = re.sub(r'\s+INDEXED\s+BY\s+[A-Z0-9,\s-]*?(?=\.?\s*$)', '', decl, flags=re.IGNORECASE)
 
             m = re.match(
                 r'(\d{2})\s+([A-Z0-9][A-Z0-9-]*)\s+'
-                r'(?:(?:REDEFINES\s+[A-Z0-9-]+\s+)?PIC\s+([A-Z0-9()VSX]+))?'
+                r'(?:(?:REDEFINES\s+[A-Z0-9-]+\s+)?PIC\s+(' + PIC_CHARS + r'))?'
                 r'(?:\s+(?:USAGE\s+(?:IS\s+)?)?(COMP-[0-9]|COMPUTATIONAL(?:-[0-9])?|COMP|BINARY|PACKED-DECIMAL|DISPLAY))?'
                 r'(?:\s+VALUE\s+(.+?))?\.?$',
                 decl, re.IGNORECASE
@@ -773,6 +883,11 @@ def translate_cobol_to_csharp(cobol_code):
 
         # --- PROCEDURE DIVISION ---
         if current_section == "PROCEDURE":
+            if pending_period and current_para is not None:      # flush the previous sentence's closing braces
+                for _ in range(max(0, open_braces(current_para["body"]))):
+                    current_para["body"].append("            }")
+                eval_stack.clear()
+            pending_period = stripped.rstrip().endswith('.')
             is_area_a = (len(original) > 7 and original[7] != ' ')
             if is_area_a:
                 m_para = re.match(r'^([A-Z0-9][A-Z0-9-]*)\.\s*$', stripped)
@@ -921,6 +1036,8 @@ def translate_cobol_to_csharp(cobol_code):
                 expr = build_display_expr(content)
                 if expr:
                     emit(f"            Console.WriteLine({expr});")
+                else:
+                    emit(f"            // TODO: {stripped}")
                 continue
 
             # --- ADD / SUBTRACT / COMPUTE with decimal math and COBOL-style truncating stores ---
@@ -1017,6 +1134,20 @@ def translate_cobol_to_csharp(cobol_code):
                         continue
                     tgt = rewrite_subscripts(tgt)
                     if not tgt:
+                        continue
+                    ed_pic = EDIT_MAP.get(tgt.upper())
+                    if ed_pic:                                  # numeric-edited target: format the number through the picture
+                        src_name = re.sub(r'\(.*$', '', hyphens_to_underscores(val)).upper()
+                        if fig_ch == "'0'":
+                            num_src = "0M"
+                        elif re.fullmatch(r'-?\d+(\.\d+)?', val):
+                            num_src = val_norm
+                        elif TYPE_MAP.get(src_name) in ("int", "long", "decimal"):
+                            num_src = f"(decimal)({val_norm})"
+                        else:
+                            emit(f"            // TODO: {stripped}")
+                            continue
+                        emit(f'            {tgt} = CobolHelpers.Edit({num_src}, "{ed_pic}");')
                         continue
                     flen = LEN_MAP.get(tgt.upper())
                     if fig_ch and flen and not NUM_MAP.get(tgt.upper()):
@@ -1307,6 +1438,9 @@ def translate_cobol_to_csharp(cobol_code):
     # ---------------------------------------------------------
     # ASSEMBLE
     # ---------------------------------------------------------
+    if pending_period and current_para is not None:              # the last sentence of the program
+        for _ in range(max(0, open_braces(current_para["body"]))):
+            current_para["body"].append("            }")
     # expand control-flow markers: PERFORM A THRU B -> Run(a, b); GO TO X -> throw to paragraph X
     names = [p["name"] for p in paragraphs]
     for para in paragraphs:
@@ -1338,6 +1472,16 @@ def translate_cobol_to_csharp(cobol_code):
     csharp_code += emit_record_buffers(layout)
     csharp_code += "    // --- Variables ---\n"
     csharp_code += "\n".join(csharp_vars) + "\n\n"
+    index_names = []
+    for m_ix in re.finditer(r'\bINDEXED\s+BY\s+([A-Z][A-Z0-9-]*(?:[\s,]+[A-Z][A-Z0-9-]*)*?)\s*\.', cobol_code, re.IGNORECASE):
+        for nm in re.split(r'[\s,]+', m_ix.group(1).strip()):
+            cs = nm.replace('-', '_')
+            if cs and cs not in declared_names and cs not in index_names:
+                index_names.append(cs)
+                declared_names.add(cs)
+    if index_names:
+        csharp_code += "    // --- Table indexes (INDEXED BY) ---\n"
+        csharp_code += "\n".join(f"        public static int {n};" for n in index_names) + "\n\n"
     cics_decl = set()
     cics_lines = []
     if 'EIBAID' not in declared_names and re.search(r'(?<![\w-])EIBAID(?![\w-])', cobol_code, re.IGNORECASE):
@@ -1427,6 +1571,75 @@ def translate_cobol_to_csharp(cobol_code):
 """
     csharp_code += """public static class CobolHelpers {
     public static string CobolStr(object o) => o == null ? "" : o.ToString();
+    public static string Edit(decimal v, string pic) {
+        pic = (pic ?? "").ToUpperInvariant();
+        string tail = "";
+        if (pic.EndsWith("CR") || pic.EndsWith("DB")) { tail = pic.Substring(pic.Length - 2); pic = pic.Substring(0, pic.Length - 2); }
+        var cs = new System.Collections.Generic.List<char>();
+        int decStart = -1;
+        foreach (char ch in pic) {
+            if (ch == 'V') { if (decStart < 0) decStart = cs.Count; continue; }
+            cs.Add(ch);
+            if (ch == '.' && decStart < 0) decStart = cs.Count;
+        }
+        int n = cs.Count;
+        if (decStart < 0) decStart = n;
+        char fl = (char)0;
+        int flFirst = -1, flLast = -1;
+        for (int i = 0; i < n; i++) {
+            char c = cs[i];
+            if (c != '$' && c != '+' && c != '-') continue;
+            int cnt = 0, last = i;
+            for (int j = i; j < n && (cs[j] == c || cs[j] == ','); j++) if (cs[j] == c) { cnt++; last = j; }
+            if (cnt >= 2) { fl = c; flFirst = i; flLast = last; }
+            break;
+        }
+        var dig = new bool[n];
+        int intPos = 0, decPos = 0;
+        for (int i = 0; i < n; i++) {
+            char c = cs[i];
+            bool d = c == '9' || c == 'Z' || c == '*' || (fl != (char)0 && c == fl && i > flFirst && i <= flLast);
+            dig[i] = d;
+            if (d) { if (i < decStart) intPos++; else decPos++; }
+        }
+        decimal scale = 1;
+        for (int i = 0; i < decPos; i++) scale *= 10;
+        string ds = Math.Truncate(Math.Abs(v) * scale).ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
+        int total = intPos + decPos;
+        ds = ds.PadLeft(total, '0');
+        if (ds.Length > total) ds = ds.Substring(ds.Length - total);
+        bool neg = v < 0 && ds.Trim('0').Length > 0;
+        char fill = cs.Contains('*') ? '*' : ' ';
+        char sgn = fl == '+' ? (neg ? '-' : '+') : fl == '-' ? (neg ? '-' : ' ') : '$';
+        var o = new char[n];
+        int di = 0;
+        bool started = false;
+        for (int i = 0; i < n; i++) {
+            char c = cs[i];
+            if (dig[i]) {
+                char g = ds[di++];
+                if (!started && c != '9' && g == '0') { o[i] = fill; continue; }
+                if (!started) {
+                    started = true;
+                    if (fl != (char)0) { int sp = Math.Min(i - 1, flLast); if (sp >= flFirst) o[sp] = sgn; }
+                }
+                o[i] = g;
+            }
+            else if (fl != (char)0 && c == fl && i == flFirst) o[i] = fill;
+            else if (c == ',') o[i] = started ? ',' : fill;
+            else if (c == 'B') o[i] = ' ';
+            else if (c == '$') o[i] = '$';
+            else if (c == '+') o[i] = neg ? '-' : '+';
+            else if (c == '-') o[i] = neg ? '-' : ' ';
+            else o[i] = c;
+        }
+        return new string(o) + (tail.Length > 0 ? (neg ? tail : "  ") : "");
+    }
+    public static string Trim(string s, string how, string whenEmpty) {
+        s = s ?? "";
+        string r = how == "L" ? s.TrimStart(' ') : how == "T" ? s.TrimEnd(' ') : s.Trim(' ');
+        return r.Length == 0 ? whenEmpty : r;
+    }
     public static string Slice(object o, int start, int len) {
         string s = o == null ? "" : o.ToString();
         int from = start - 1;
