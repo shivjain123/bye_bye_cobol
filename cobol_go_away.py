@@ -1,5 +1,5 @@
 #cobol_go_away.py
-import re
+import re, os
 
 PIC_CHARS = r"[A-Z0-9()$,+\-*/]+(?:\.[A-Z0-9()$,+\-*/]+)*"   # a PICTURE string; a period only counts when picture characters follow it
 
@@ -406,6 +406,13 @@ COND88 = {}
 LEN_MAP = {}   # text field/group name -> size in bytes (used to fill figurative constants)
 EDIT_MAP = {}   # numeric-edited field name -> its expanded picture
 TRIM_ALL_SPACES = ""   # what FUNCTION TRIM gives for an all-space argument: "" (zero length) or " " (one space, which some compilers do)
+COPY_PATHS = [        # where COPY looks, after the folder of the .cbl file itself
+    ".",
+    r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\cpy",
+    r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\cpy-bms",
+]
+COPY_WARNINGS = []
+BUILTIN_COPYBOOKS = {"DFHAID"}   # emulated by the translator itself (attention keys): never pasted in
 DFHRESP_VALUES = {   # CICS response codes (EIBRESP values)
     'NORMAL': 0, 'ERROR': 1, 'EOF': 4, 'NOTFND': 13, 'DUPREC': 14, 'DUPKEY': 15, 'INVREQ': 16,
     'IOERR': 17, 'NOSPACE': 18, 'NOTOPEN': 19, 'ENDFILE': 20, 'ILLOGIC': 21, 'LENGERR': 22,
@@ -554,6 +561,53 @@ def build_edit_map(fields):
             out[f['name'].replace('-', '_').upper()] = expand_pic(f['pic'])
     return out
 
+def find_copybook(name, extra_dir=None):
+    dirs = ([extra_dir] if extra_dir else []) + COPY_PATHS
+    for d in dirs:
+        for ext in ("", ".cpy", ".CPY", ".cbl", ".cob", ".copy", ".COPY"):
+            p = os.path.join(d, name + ext)
+            if os.path.isfile(p):
+                return p
+    return None
+
+def expand_copybooks(code, src_dir=None, depth=0):
+    """Paste the text of every COPY name. in place, like the real compiler. Problems become warnings, never silence."""
+    if depth > 5:
+        COPY_WARNINGS.append("COPY nesting deeper than 5 levels, the rest was left out")
+        return code
+    out = []
+    for ln in code.split('\n'):
+        if len(ln) > 6 and ln[6] in '*/':
+            out.append(ln)
+            continue
+        text = ln[7:] if (len(ln) > 7 and ln[:6].strip().isdigit()) else ln
+        stripped = text.strip()
+        m = re.fullmatch(r'COPY\s+([A-Z0-9-]+)(\s+(?:OF|IN)\s+[A-Z0-9-]+)?(\s+REPLACING\b.*?)?\s*\.',
+                         stripped, re.IGNORECASE)
+        if not m:
+            if re.match(r'COPY\s', stripped, re.IGNORECASE):
+                COPY_WARNINGS.append(f"could not read this COPY statement, it was left out: {stripped}")
+            out.append(ln)
+            continue
+        name = m.group(1).upper()
+        if name in BUILTIN_COPYBOOKS:
+            out.append(ln)
+            continue
+        if m.group(3):
+            COPY_WARNINGS.append(f"COPY {name} REPLACING is not supported yet, the copybook was NOT pasted")
+            out.append(ln)
+            continue
+        path = find_copybook(name, src_dir)
+        if not path:
+            COPY_WARNINGS.append(f"copybook {name} not found, so its fields are undeclared (searched the .cbl folder and COPY_PATHS)")
+            out.append(ln)
+            continue
+        with open(path, "r", errors="replace") as f:
+            body = f.read()
+        out.append("      * COPY " + name + " (pasted from " + path + ")")
+        out.append(expand_copybooks(body, os.path.dirname(path), depth + 1).rstrip('\n'))
+    return '\n'.join(out)
+
 def fit_expr(expr, info):
     """C# call that fits a value into a numeric field; signed fields keep their sign."""
     fn = "FitS" if len(info) > 3 and info[3] else "Fit"
@@ -676,7 +730,8 @@ def convert_cond(cond):
     c = re.sub(r'\x01(\d+)\x01', lambda m: lits[int(m.group(1))], c)   # put the quoted text back
     return normalize_strings(c)
 
-def translate_cobol_to_csharp(cobol_code):
+def translate_cobol_to_csharp(cobol_code, src_dir=None):
+    cobol_code = expand_copybooks(cobol_code, src_dir)
     lines = cobol_code.split('\n')
     # --- join continuation lines: in the PROCEDURE DIVISION, any line that doesn't start with a
     #     COBOL verb (and isn't a paragraph header) continues the previous statement ---
@@ -724,6 +779,7 @@ def translate_cobol_to_csharp(cobol_code):
     NUM_MAP = build_num_map(layout_fields)
     LEN_MAP = build_len_map(layout_fields)
     EDIT_MAP = build_edit_map(layout_fields)
+    TYPE_MAP.setdefault('RETURN_CODE', 'int')      # the RETURN-CODE special register: stores into it are cast to int
 
     csharp_vars = []
     paragraphs = []
@@ -1101,6 +1157,10 @@ def translate_cobol_to_csharp(cobol_code):
                 val = val.strip()
                 target_list = [t.strip() for t in re.split(r'[\s,]+', targets) if t.strip()]
                 fig_ch = FIGURATIVE.get(re.sub(r'^ALL\s+', '', val, flags=re.IGNORECASE).upper())
+                src_base = re.sub(r'\(.*$', '', hyphens_to_underscores(val)).upper()
+                src_slice = bool(re.search(r'\(\s*[^()]*:[^()]*\)\s*$', val))      # NAME(start:len)
+                src_num = None if '(' in val else NUM_MAP.get(src_base)           # a plain numeric DISPLAY field
+                src_text = src_slice or (src_base in LEN_MAP and '(' not in val)  # a text field, group or slice
                 if re.fullmatch(r'FUNCTION\s+CURRENT-DATE', val, re.IGNORECASE):
                     val_norm = "CobolHelpers.CurrentDate()"
                 elif re.fullmatch(r'DFHRESP\s*\(\s*[A-Za-z0-9-]+\s*\)', val, re.IGNORECASE):
@@ -1154,8 +1214,15 @@ def translate_cobol_to_csharp(cobol_code):
                         emit(f"            {tgt} = new string({fig_ch}, {flen});")
                         continue
                     info = NUM_MAP.get(tgt.upper())
-                    if info and not val_norm.startswith('"'):
-                        cast = f"({info[2]})" if info[2] in ("int", "long") else ""
+                    cast = f"({info[2]})" if info and info[2] in ("int", "long") else ""
+                    if info and src_text:                  # text -> number: the digits, right-justified
+                        emit(f"            {tgt} = {cast}{fit_expr('CobolHelpers.ParseNum(' + val_norm + ')', info)};")
+                    elif flen and not info and src_num:    # number -> text: the digits only (no sign, no decimal point)
+                        emit(f"            {tgt} = CobolHelpers.FmtNum({val_norm}, {src_num[0]}, {src_num[1]});")
+                    elif flen and not info and re.fullmatch(r'-?\d+', val):   # integer literal -> text
+                        lit_digits = val.lstrip('-')
+                        emit(f'            {tgt} = "{lit_digits}";')
+                    elif info and not val_norm.startswith('"'):
                         emit(f"            {tgt} = {cast}{fit_expr(val_norm, info)};")
                     else:
                         emit(f"            {tgt} = {val_norm};")
@@ -1401,9 +1468,9 @@ def translate_cobol_to_csharp(cobol_code):
                 continue
             
             if stripped.rstrip('.') == "STOP RUN":
-                emit("            Environment.Exit(0);"); continue
+                emit("            Environment.Exit(@RC@);"); continue
             if stripped.rstrip('.') == "GOBACK":
-                emit("            Environment.Exit(0);"); continue
+                emit("            Environment.Exit(@RC@);"); continue
             if stripped.rstrip('.') == "EXIT":
                 emit("            return;"); continue
             if stripped.rstrip('.') == "CONTINUE":
@@ -1496,8 +1563,13 @@ def translate_cobol_to_csharp(cobol_code):
             lit = ch if ord(ch) < 128 else f"\\u{ord(ch):04X}"
             cics_lines.append(f'        public static readonly string {nm} = "{lit}";')
             cics_decl.add(nm)
+    uses_rc = re.search(r'(?<![\w-])RETURN-CODE(?![\w-])', cobol_code, re.IGNORECASE) is not None
+    rc_expr = "RETURN_CODE" if uses_rc else "0"
+    if uses_rc and 'RETURN_CODE' not in declared_names:
+        cics_lines.append('        public static int RETURN_CODE = 0;')
+        cics_decl.add('RETURN_CODE')
     if cics_lines:
-        csharp_code += "    // --- CICS built-ins (EIB fields and DFHAID attention keys) ---\n"
+        csharp_code += "    // --- Built-ins (RETURN-CODE, EIB fields, DFHAID attention keys) ---\n"
         csharp_code += "\n".join(cics_lines) + "\n\n"
 
     unknown = sorted(referenced_names - declared_names)
@@ -1531,7 +1603,7 @@ def translate_cobol_to_csharp(cobol_code):
     for para in paragraphs:
         csharp_code += f"    public static void {para['name']}() {{\n"
         if para["body"]:
-            csharp_code += "\n".join(para["body"]) + "\n"
+            csharp_code += "\n".join(para["body"]).replace("@RC@", rc_expr) + "\n"
         csharp_code += "    }\n\n"
 
     csharp_code += "    public static readonly Action[] PARAS = new Action[] { " + ", ".join(p["name"] for p in paragraphs) + " };\n\n"
@@ -1815,7 +1887,7 @@ if __name__ == "__main__":
         with open(src_name, "r") as f:
             cobol_source = f.read()
         print("--- TRANSLATING COBOL TO C# ---\n")
-        csharp_output = translate_cobol_to_csharp(cobol_source)
+        csharp_output = translate_cobol_to_csharp(cobol_source, os.path.dirname(os.path.abspath(src_name)))
         with open("Hello.cs", "w") as f:
             f.write(csharp_output)
         print(csharp_output)
@@ -1824,6 +1896,8 @@ if __name__ == "__main__":
         print(f"\n--- {len(todos)} statement(s) not translated (search Hello.cs for TODO) ---")
         for t in todos:
             print("   " + t)
+        for w in COPY_WARNINGS:
+            print("WARNING: " + w)
         seen = {}
         for fld in compute_layout(cobol_source):
             if fld['name'] != 'FILLER':
