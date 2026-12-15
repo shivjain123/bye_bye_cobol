@@ -4,105 +4,36 @@ using System;
 
 public class CobolProgram {
     // --- Record layouts: @offset len bytes (calculated from the DATA DIVISION) ---
-    //   01 WS-PK  @0 len 4
-    //   01 WS-PK-RAW  @0 len 4 REDEFINES WS-PK
-    //   01 WS-NEG  @0 len 2
-    //   01 WS-NEG-RAW  @0 len 2 REDEFINES WS-NEG
-    //   01 WS-UNS  @0 len 2
-    //   01 WS-UNS-RAW  @0 len 2 REDEFINES WS-UNS
-    //   01 WS-BIN  @0 len 2
-    //   01 WS-BIN-RAW  @0 len 2 REDEFINES WS-BIN
-    //   01 WS-BIG  @0 len 4
-    //   01 WS-BIG-RAW  @0 len 4 REDEFINES WS-BIG
-    //   01 WS-REC  @0 len 9
-    //     05 WS-A  @0 len 3
-    //     05 WS-B  @3 len 4
-    //     05 WS-C  @7 len 2
-    //   01 WS-REC2  @0 len 9
-    //   01 WS-OUT  @0 len 7
+    //   01 WS-I  @0 len 2
+    //   01 WS-START  @0 len 2
+    //   01 WS-STEP  @0 len 2
 
     // --- Record buffers: one per 01-level record (REDEFINES shares the same buffer) ---
-    public static CobolRecord REC_WS_PK = new CobolRecord(4);
-    public static CobolRecord REC_WS_PK_RAW = REC_WS_PK;
-    public static CobolRecord REC_WS_NEG = new CobolRecord(2);
-    public static CobolRecord REC_WS_NEG_RAW = REC_WS_NEG;
-    public static CobolRecord REC_WS_UNS = new CobolRecord(2);
-    public static CobolRecord REC_WS_UNS_RAW = REC_WS_UNS;
-    public static CobolRecord REC_WS_BIN = new CobolRecord(2);
-    public static CobolRecord REC_WS_BIN_RAW = REC_WS_BIN;
-    public static CobolRecord REC_WS_BIG = new CobolRecord(4);
-    public static CobolRecord REC_WS_BIG_RAW = REC_WS_BIG;
-    public static CobolRecord REC_WS_REC = new CobolRecord(9);
-    public static CobolRecord REC_WS_REC2 = new CobolRecord(9);
-    public static CobolRecord REC_WS_OUT = new CobolRecord(7);
+    public static CobolRecord REC_WS_I = new CobolRecord(2);
+    public static CobolRecord REC_WS_START = new CobolRecord(2);
+    public static CobolRecord REC_WS_STEP = new CobolRecord(2);
 
     // --- Variables ---
-        public static decimal WS_PK { get => REC_WS_PK.GetNum(0, 4, 2, true, "P"); set => REC_WS_PK.SetNum(0, 4, 2, true, "P", value); }
-        public static string WS_PK_RAW { get => REC_WS_PK_RAW.Get(0, 4); set => REC_WS_PK_RAW.Set(0, 4, value); }
-        public static int WS_NEG { get => (int)REC_WS_NEG.GetNum(0, 2, 0, true, "P"); set => REC_WS_NEG.SetNum(0, 2, 0, true, "P", value); }
-        public static string WS_NEG_RAW { get => REC_WS_NEG_RAW.Get(0, 2); set => REC_WS_NEG_RAW.Set(0, 2, value); }
-        public static int WS_UNS { get => (int)REC_WS_UNS.GetNum(0, 2, 0, false, "P"); set => REC_WS_UNS.SetNum(0, 2, 0, false, "P", value); }
-        public static string WS_UNS_RAW { get => REC_WS_UNS_RAW.Get(0, 2); set => REC_WS_UNS_RAW.Set(0, 2, value); }
-        public static int WS_BIN { get => (int)REC_WS_BIN.GetNum(0, 2, 0, true, "B"); set => REC_WS_BIN.SetNum(0, 2, 0, true, "B", value); }
-        public static string WS_BIN_RAW { get => REC_WS_BIN_RAW.Get(0, 2); set => REC_WS_BIN_RAW.Set(0, 2, value); }
-        public static int WS_BIG { get => (int)REC_WS_BIG.GetNum(0, 4, 0, false, "B"); set => REC_WS_BIG.SetNum(0, 4, 0, false, "B", value); }
-        public static string WS_BIG_RAW { get => REC_WS_BIG_RAW.Get(0, 4); set => REC_WS_BIG_RAW.Set(0, 4, value); }
-        public static string WS_REC { get => REC_WS_REC.Get(0, 9); set => REC_WS_REC.Set(0, 9, value); }
-        public static string WS_A { get => REC_WS_REC.Get(0, 3); set => REC_WS_REC.Set(0, 3, value); }
-        public static decimal WS_B { get => REC_WS_REC.GetNum(3, 4, 2, true, "P"); set => REC_WS_REC.SetNum(3, 4, 2, true, "P", value); }
-        public static int WS_C { get => (int)REC_WS_REC.GetNum(7, 2, 0, false, "B"); set => REC_WS_REC.SetNum(7, 2, 0, false, "B", value); }
-        public static string WS_REC2 { get => REC_WS_REC2.Get(0, 9); set => REC_WS_REC2.Set(0, 9, value); }
-        public static decimal WS_OUT;
+        public static int WS_I;
+        public static int WS_START;
+        public static int WS_STEP;
 
-    // --- Initial values of COMP / COMP-3 fields (they live inside the record buffers) ---
-    static CobolProgram() {
-        WS_PK = 12345.67M;
-        WS_NEG = 0;
-        WS_UNS = 0;
-        WS_BIN = 0;
-        WS_BIG = 305419896;
-        WS_B = 0;
-        WS_C = 0;
-    }
-
-    public static void MAIN_PARA() {
-            if (WS_PK_RAW == "\u0012\u0034\u0056\u007C") {
-            Console.WriteLine("A PACKED OK");
+    public static void MAIN() {
+            for (WS_I = 1; !(WS_I >= 3); WS_I += 1) {
+            Console.WriteLine("GE " + CobolHelpers.FmtNum(WS_I, 2, 0));
             }
-            WS_NEG = (int)CobolHelpers.FitS(-45, 3, 0);
-            if (WS_NEG_RAW == "\u0004\u005D") {
-            Console.WriteLine("B NEGATIVE OK");
+            for (WS_I = 1; !(WS_I == 5); WS_I += 2) {
+            Console.WriteLine("EQ " + CobolHelpers.FmtNum(WS_I, 2, 0));
             }
-            WS_UNS = (int)CobolHelpers.Fit(45, 3, 0);
-            if (WS_UNS_RAW == "\u0004\u005F") {
-            Console.WriteLine("C UNSIGNED OK");
+            WS_START = (int)CobolHelpers.Fit(10, 2, 0);
+            WS_STEP = (int)CobolHelpers.Fit(5, 2, 0);
+            for (WS_I = WS_START; !(WS_I > 20); WS_I += WS_STEP) {
+            Console.WriteLine("VAR " + CobolHelpers.FmtNum(WS_I, 2, 0));
             }
-            WS_BIN = (int)CobolHelpers.FitS(258, 4, 0);
-            if (WS_BIN_RAW == "\u0001\u0002") {
-            Console.WriteLine("D BINARY OK");
-            }
-            WS_BIN = (int)CobolHelpers.FitS(0M - 2M, 4, 0);
-            if (WS_BIN_RAW == "\u00FF\u00FE") {
-            Console.WriteLine("E NEGATIVE BINARY OK");
-            }
-            if (WS_BIG_RAW == "\u0012\u0034\u0056\u0078") {
-            Console.WriteLine("F BIG OK");
-            }
-            WS_A = "ABC";
-            WS_B = CobolHelpers.FitS(987.65M, 5, 2);
-            WS_C = (int)CobolHelpers.Fit(1000, 4, 0);
-            WS_REC2 = WS_REC;
-            WS_B = CobolHelpers.FitS(0, 5, 2);
-            WS_C = (int)CobolHelpers.Fit(0, 4, 0);
-            WS_REC = WS_REC2;
-            WS_OUT = CobolHelpers.Fit(WS_B, 5, 2);
-            Console.WriteLine("G=[" + CobolHelpers.FmtNum(WS_OUT, 5, 2) + "]");
-            WS_OUT = CobolHelpers.Fit(WS_C, 5, 2);
-            Console.WriteLine("H=[" + CobolHelpers.FmtNum(WS_OUT, 5, 2) + "]");
             Environment.Exit(0);
     }
 
-    public static readonly Action[] PARAS = new Action[] { MAIN_PARA };
+    public static readonly Action[] PARAS = new Action[] { MAIN };
 
     public static void Run(int from, int to) {
         int i = from;
