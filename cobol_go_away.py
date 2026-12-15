@@ -412,6 +412,7 @@ COPY_PATHS = [        # where COPY looks, after the folder of the .cbl file itse
     r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\cpy-bms",
 ]
 COPY_WARNINGS = []
+BINARY_TRUNCATE = True   # COMP / BINARY fields cut extra high digits down to the PIC size on every store (IBM's TRUNC(STD), GnuCOBOL's default). False lets the full binary range through (IBM's TRUNC(BIN)). Compilers differ, so it's a switch. COMP-5 is always native binary and never cut.
 BUILTIN_COPYBOOKS = {"DFHAID"}   # emulated by the translator itself (attention keys): never pasted in
 DFHRESP_VALUES = {   # CICS response codes (EIBRESP values)
     'NORMAL': 0, 'ERROR': 1, 'EOF': 4, 'NOTFND': 13, 'DUPREC': 14, 'DUPKEY': 15, 'INVREQ': 16,
@@ -510,12 +511,20 @@ def build_init_map(fields):
         out[f['name'].replace('-', '_').upper()] = stmts
     return out
 
+def keeps_pic_limit(usage):
+    """Does a store into this field cut high-order digits down to the PIC size?"""
+    if usage in ("COMP-5", "COMPUTATIONAL-5"):
+        return False
+    if usage in ("COMP", "COMP-4", "COMPUTATIONAL", "COMPUTATIONAL-4", "BINARY"):
+        return BINARY_TRUNCATE
+    return True            # plain DISPLAY, COMP-3, PACKED-DECIMAL
+
 def build_num_map(fields):
     """Plain unsigned DISPLAY numerics: NAME -> (integer digits, decimal digits)."""
     out = {}
     for f in fields:
         pic = f['pic']
-        if pic is None or f['usage'] is not None or f['in_occurs'] or f['name'] == 'FILLER' or is_edited_pic(pic):
+        if pic is None or not keeps_pic_limit(f['usage']) or f['in_occurs'] or f['name'] == 'FILLER' or is_edited_pic(pic):
             continue
         p = re.sub(r'(.)\((\d+)\)', lambda m: m.group(1) * int(m.group(2)), pic.upper())
         if 'X' in p or 'A' in p:                    # text fields: not numeric
@@ -607,6 +616,34 @@ def expand_copybooks(code, src_dir=None, depth=0):
         out.append("      * COPY " + name + " (pasted from " + path + ")")
         out.append(expand_copybooks(body, os.path.dirname(path), depth + 1).rstrip('\n'))
     return '\n'.join(out)
+
+PACKED_USAGES = ("COMP-3", "COMPUTATIONAL-3", "PACKED-DECIMAL")
+BINARY_USAGES = ("COMP", "COMP-4", "COMP-5", "COMPUTATIONAL", "BINARY")
+NUMBUF_MAP = {}   # COMP / COMP-3 field name -> (record, offset, bytes, decimals, signed, kind, C# type)
+
+def build_numbuf_map(fields):
+    """COMP / COMP-3 scalar fields: they live inside the record buffer as real packed / binary bytes."""
+    out = {}
+    for f in fields:
+        pic = f['pic']
+        if pic is None or f['name'] == 'FILLER' or f['in_occurs'] or is_edited_pic(pic):
+            continue
+        usage = f['usage']
+        kind = "P" if usage in PACKED_USAGES else "B" if usage in BINARY_USAGES else None
+        p = expand_pic(pic)
+        if kind is None or 'X' in p or 'A' in p:
+            continue
+        right = p.partition('V')[2]
+        out[f['name'].replace('-', '_').upper()] = (f['root'].replace('-', '_'), f['offset'], f['size'],
+                                                      right.count('9'), 'S' in p, kind, map_pic_to_csharp(pic))
+    return out
+
+def convert_hex_literals(code):
+    """X'1A2B' (or X"1A2B") -> a C# string of those bytes written as \\u escapes, so quote handling elsewhere never sees them."""
+    def _r(m):
+        h = m.group(2)
+        return '"' + ''.join('\\u%04X' % int(h[i:i + 2], 16) for i in range(0, len(h), 2)) + '"'
+    return re.sub(r'''(?<![\w'"-])[Xx](['"])((?:[0-9A-Fa-f]{2})+)\1''', _r, code)
 
 def fit_expr(expr, info):
     """C# call that fits a value into a numeric field; signed fields keep their sign."""
@@ -731,7 +768,9 @@ def convert_cond(cond):
     return normalize_strings(c)
 
 def translate_cobol_to_csharp(cobol_code, src_dir=None):
+    global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP
     cobol_code = expand_copybooks(cobol_code, src_dir)
+    cobol_code = convert_hex_literals(cobol_code)
     lines = cobol_code.split('\n')
     # --- join continuation lines: in the PROCEDURE DIVISION, any line that doesn't start with a
     #     COBOL verb (and isn't a paragraph header) continues the previous statement ---
@@ -772,16 +811,17 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
             if not is_blank_or_comment:
                 last_idx = len(merged) - 1
     lines = merged
-    global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP
     layout_fields = compute_layout(cobol_code)
     prop_map = PROP_MAP = build_prop_map(layout_fields)
     INIT_MAP = build_init_map(layout_fields)
     NUM_MAP = build_num_map(layout_fields)
     LEN_MAP = build_len_map(layout_fields)
     EDIT_MAP = build_edit_map(layout_fields)
+    NUMBUF_MAP = build_numbuf_map(layout_fields)
     TYPE_MAP.setdefault('RETURN_CODE', 'int')      # the RETURN-CODE special register: stores into it are cast to int
 
     csharp_vars = []
+    init_stmts = []
     paragraphs = []
     current_para = None
     current_section = None
@@ -924,6 +964,23 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                         if occurs_groups:   # inside an OCCURS item -> array
                             n = list(occurs_groups.values())[-1][1]
                             csharp_vars.append(f"        public static {cs_type}[] {cs_name} = new {cs_type}[{n}];")
+                        elif cs_name.upper() in NUMBUF_MAP:       # COMP / COMP-3: real bytes inside the record buffer
+                            rec_n, off_n, sz_n, dec_n, sg_n, kind_n, ct_n = NUMBUF_MAP[cs_name.upper()]
+                            cast_n = f"({ct_n})" if ct_n in ("int", "long") else ""
+                            sg_s = "true" if sg_n else "false"
+                            args_n = f'{off_n}, {sz_n}, {dec_n}, {sg_s}, "{kind_n}"'
+                            csharp_vars.append(f"        public static {ct_n} {cs_name} {{ get => {cast_n}REC_{rec_n}.GetNum({args_n}); set => REC_{rec_n}.SetNum({args_n}, value); }}")
+                            if value:
+                                vv = value.strip().rstrip('.')
+                                vfig = FIGURATIVE.get(re.sub(r'^ALL\s+', '', vv, flags=re.IGNORECASE).upper())
+                                if vfig == "'0'":
+                                    init_stmts.append(f"{cs_name} = 0;")
+                                elif re.fullmatch(r'[+-]?\d+(\.\d+)?', vv):
+                                    init_stmts.append(f"{cs_name} = {add_decimal_suffix(vv.lstrip('+'))};")
+                                else:
+                                    init_stmts.append(f"// TODO: VALUE {vv} for {cs_name}")
+                            else:
+                                init_stmts.append(f"{cs_name} = 0;")
                         elif cs_type == "string" and not value and cs_name.upper() in prop_map:
                             rec, off, ln = prop_map[cs_name.upper()]
                             csharp_vars.append(
@@ -1572,6 +1629,11 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         csharp_code += "    // --- Built-ins (RETURN-CODE, EIB fields, DFHAID attention keys) ---\n"
         csharp_code += "\n".join(cics_lines) + "\n\n"
 
+    if init_stmts:
+        csharp_code += "    // --- Initial values of COMP / COMP-3 fields (they live inside the record buffers) ---\n"
+        csharp_code += "    static CobolProgram() {\n"
+        csharp_code += "\n".join("        " + s for s in init_stmts) + "\n"
+        csharp_code += "    }\n\n"
     unknown = sorted(referenced_names - declared_names)
     banned = {
         "MAIN","RETURN","ELSE","IF","DISPLAY","MOVE","PERFORM","COMPUTE","ADD",
@@ -1634,6 +1696,49 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         for (int i = 0; i < size; i++) Buf[i] = ' ';
     }
     public string Get(int off, int len) => new string(Buf, off, len);
+    public decimal GetNum(int off, int len, int decD, bool isSigned, string kind) {
+        decimal r = 0;
+        bool neg = false;
+        if (kind == "P") {
+            for (int i = 0; i < len; i++) {
+                int b = Buf[off + i] & 0xFF, hi = b >> 4, lo = b & 0x0F;
+                r = r * 10 + (hi > 9 ? 0 : hi);
+                if (i < len - 1) r = r * 10 + (lo > 9 ? 0 : lo);
+                else neg = isSigned && (lo == 0x0D || lo == 0x0B);
+            }
+        } else {
+            long v = 0;
+            for (int i = 0; i < len; i++) v = (v << 8) | (long)(Buf[off + i] & 0xFF);
+            if (isSigned && len < 8 && (v & (1L << (len * 8 - 1))) != 0) v -= 1L << (len * 8);
+            if (!isSigned && len == 8) r = (decimal)(ulong)v;
+            else { neg = v < 0; r = Math.Abs((decimal)v); }
+        }
+        for (int i = 0; i < decD; i++) r /= 10;
+        return neg ? -r : r;
+    }
+    public void SetNum(int off, int len, int decD, bool isSigned, string kind, decimal v) {
+        decimal sc = 1;
+        for (int i = 0; i < decD; i++) sc *= 10;
+        decimal a = Math.Truncate(Math.Abs(v) * sc);
+        bool neg = isSigned && v < 0 && a != 0;
+        if (kind == "P") {
+            int nd = len * 2 - 1;
+            string s = a.ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
+            if (s.Length > nd) s = s.Substring(s.Length - nd);
+            s = s.PadLeft(nd, '0');
+            int sign = isSigned ? (neg ? 0x0D : 0x0C) : 0x0F;
+            for (int i = 0; i < len; i++) {
+                int hi = 2 * i < nd ? s[2 * i] - '0' : sign;
+                int lo = 2 * i + 1 < nd ? s[2 * i + 1] - '0' : sign;
+                Buf[off + i] = (char)((hi << 4) | lo);
+            }
+        } else {
+            decimal lim = 18446744073709551616M;
+            ulong u = (ulong)(a % lim);
+            if (neg) u = unchecked(0UL - u);
+            for (int i = 0; i < len; i++) Buf[off + len - 1 - i] = (char)((u >> (8 * i)) & 0xFF);
+        }
+    }
     public void Set(int off, int len, string s) {
         s = s ?? "";
         for (int i = 0; i < len; i++) Buf[off + i] = i < s.Length ? s[i] : ' ';
