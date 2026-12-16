@@ -1,0 +1,10 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+C: 035
+X: 00150
+B: 030
+C2: 045
+R: 017
+R2: 030
+NEGATIVE

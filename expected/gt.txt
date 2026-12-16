@@ -1,0 +1,13 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+GT 5
+LT 9
+NOT GT 7
+LESS THAN 8
+GE 7
+NOT LE 6
+BETWEEN
+EQUAL 7
+PEAR AFTER APPLE
+IS GREATER THAN IN TEXT

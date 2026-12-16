@@ -1,0 +1,7 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+STATUS IS A
+STATUS NOT B
+NAME BLANK
+NAME IS BOB

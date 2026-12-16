@@ -1,0 +1,9 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A COUNT: 04
+AN COUNT: 02
+ALL: BONONO BREOD
+FIRST: BENANA BREAD
+LEADING: [   123450000]
+CONV: BANANA BreAd

@@ -1,0 +1,9 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+ITEM MATCHES
+OR TEXT DIFFERS
+CODE A=B
+FIGURATIVE WORD IN TEXT
+REAL AND/OR WORK
+PARENS IN TEXT OK

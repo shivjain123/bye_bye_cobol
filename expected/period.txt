@@ -1,0 +1,12 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A BIG
+A BIGGER
+STILL INSIDE FIRST
+AFTER PERIOD
+A SMALL
+B ZERO
+FIVE
+AND ZERO
+BACK

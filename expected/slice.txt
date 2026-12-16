@@ -1,0 +1,9 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A=[CD ]
+B=[GH ]
+C=[GH ]
+D=[234]
+E EQUAL
+F=[EF]

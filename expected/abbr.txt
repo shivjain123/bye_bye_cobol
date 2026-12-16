@@ -1,0 +1,11 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+RED OR BLUE
+NOT BLUE OR GREEN
+NEITHER BLUE NOR GREEN
+NOT SPACES AND NOT BLUE
+ONE OF 3 5 7
+BETWEEN 5 AND 9
+NOT ABOVE 9
+BLANK OR RED

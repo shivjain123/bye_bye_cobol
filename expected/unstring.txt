@@ -1,0 +1,12 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A: [RED   ]
+B: [GREEN ]
+C: [BLUE  ]
+A2: [ONE   ]
+B2: [TWO   ]
+C2: [X     ]
+A3: [P     ]
+B3: [Q     ]
+C3: [R     ]

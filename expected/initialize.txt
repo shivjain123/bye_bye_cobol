@@ -1,0 +1,11 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+BEFORE: [ABCDE][ZZ]
+COUNT SET
+AMOUNT SET
+QTY SET
+AFTER : [     ][  ]
+COUNT ZERO
+AMOUNT ZERO
+QTY ZERO

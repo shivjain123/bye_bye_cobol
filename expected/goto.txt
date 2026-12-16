@@ -1,0 +1,9 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+START
+AFTER PERFORM
+N IS 01
+N IS 02
+N IS 03
+DONE

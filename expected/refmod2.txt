@@ -1,0 +1,8 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+MONTH: 04
+YEAR : 2025
+DAY  : 29
+TWENTY
+NOT NINETEEN

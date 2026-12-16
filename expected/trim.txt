@@ -1,0 +1,11 @@
+--- 1 statement(s) not translated (search Hello.cs for TODO) ---
+// TODO: DISPLAY FUNCTION UPPER-CASE(WS-NAME).
+EXIT CODE: 0
+----- output -----
+[AB]
+[XY  ]
+[XY]
+[ONE  ]
+[TWO  ]
+[TWO]
+[]

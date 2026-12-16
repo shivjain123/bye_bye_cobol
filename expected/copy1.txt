@@ -1,0 +1,7 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+WARNING: copybook NOSUCH01 not found, so its fields are undeclared (searched the .cbl folder and COPY_PATHS)
+EXIT CODE: 0
+----- output -----
+NAME=[WIDGET  ] QTY=[042] TOTAL=[00142]
+FLAG ON
+NOT ENTER

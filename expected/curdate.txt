@@ -1,0 +1,7 @@
+--- 1 statement(s) not translated (search Hello.cs for TODO) ---
+// TODO: MOVE FUNCTION LOWER-CASE("AB") TO WS-YY.
+EXIT CODE: 0
+----- output -----
+CENTURY=[20]
+SIGN=[+]
+ZONE=[0530]

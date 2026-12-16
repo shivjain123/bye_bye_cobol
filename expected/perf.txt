@@ -1,0 +1,16 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+HI
+HI
+HI
+COUNT REACHED 4
+I IS 01
+I IS 02
+I IS 03
+INLINE
+INLINE
+A
+B
+A
+B

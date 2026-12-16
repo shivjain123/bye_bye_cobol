@@ -1,0 +1,5 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+START
+IN STOPPER

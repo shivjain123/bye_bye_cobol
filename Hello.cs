@@ -4,36 +4,23 @@ using System;
 
 public class CobolProgram {
     // --- Record layouts: @offset len bytes (calculated from the DATA DIVISION) ---
-    //   01 WS-I  @0 len 2
-    //   01 WS-START  @0 len 2
-    //   01 WS-STEP  @0 len 2
+    //   01 WS-N  @0 len 1
 
     // --- Record buffers: one per 01-level record (REDEFINES shares the same buffer) ---
-    public static CobolRecord REC_WS_I = new CobolRecord(2);
-    public static CobolRecord REC_WS_START = new CobolRecord(2);
-    public static CobolRecord REC_WS_STEP = new CobolRecord(2);
+    public static CobolRecord REC_WS_N = new CobolRecord(1);
 
     // --- Variables ---
-        public static int WS_I;
-        public static int WS_START;
-        public static int WS_STEP;
+        public static int WS_N = 1;
 
-    public static void MAIN() {
-            for (WS_I = 1; !(WS_I >= 3); WS_I += 1) {
-            Console.WriteLine("GE " + CobolHelpers.FmtNum(WS_I, 2, 0));
-            }
-            for (WS_I = 1; !(WS_I == 5); WS_I += 2) {
-            Console.WriteLine("EQ " + CobolHelpers.FmtNum(WS_I, 2, 0));
-            }
-            WS_START = (int)CobolHelpers.Fit(10, 2, 0);
-            WS_STEP = (int)CobolHelpers.Fit(5, 2, 0);
-            for (WS_I = WS_START; !(WS_I > 20); WS_I += WS_STEP) {
-            Console.WriteLine("VAR " + CobolHelpers.FmtNum(WS_I, 2, 0));
-            }
+    public static void MAIN_PARA() {
+            Console.WriteLine("START");
+            // TODO (not translated): SET WS-N UP BY 1.
+            // TODO (not translated): ALTER MAIN-PARA TO PROCEED TO END-PARA.
+            Console.WriteLine("END");
             Environment.Exit(0);
     }
 
-    public static readonly Action[] PARAS = new Action[] { MAIN };
+    public static readonly Action[] PARAS = new Action[] { MAIN_PARA };
 
     public static void Run(int from, int to) {
         int i = from;

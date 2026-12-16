@@ -1,0 +1,10 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+RESP=[0013]
+IS NOTFND
+NOT NORMAL OR DUPREC
+EVAL NOTFND
+PF3
+NOT ENTER
+CALEN 0

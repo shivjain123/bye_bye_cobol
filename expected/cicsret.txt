@@ -1,0 +1,7 @@
+--- 2 statement(s) not translated (search Hello.cs for TODO) ---
+// TODO (task ends here, RETURN not emulated):
+// TODO (task ends here, XCTL not emulated): PROGRAM('OTHER')
+EXIT CODE: 0
+----- output -----
+MAIN START
+IN SUB

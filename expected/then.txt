@@ -1,0 +1,7 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A NOT ZERO
+BETWEEN
+B IS THEN
+A=[007]

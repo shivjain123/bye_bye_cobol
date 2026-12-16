@@ -1,0 +1,7 @@
+--- 2 statement(s) not translated (search Hello.cs for TODO) ---
+// TODO (not translated): SET WS-N UP BY 1.
+// TODO (not translated): ALTER MAIN-PARA TO PROCEED TO END-PARA.
+EXIT CODE: 0
+----- output -----
+START
+END

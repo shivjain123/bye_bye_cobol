@@ -1,0 +1,10 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A IS LOW
+B AND C LOW
+B IS HIGH
+B NOT LOW
+A IS SPACES
+C=[00]
+A NEITHER

@@ -1,0 +1,6 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+OUT: [ANNA-LEE............]
+OUT2: [2025 / 2025-04-29   ]
+TRUNC: [ABCDEFGH]

@@ -1,0 +1,11 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A PACKED OK
+B NEGATIVE OK
+C UNSIGNED OK
+D BINARY OK
+E NEGATIVE BINARY OK
+F BIG OK
+G=[0098765]
+H=[0100000]

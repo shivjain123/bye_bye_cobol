@@ -1,0 +1,12 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SAFETY.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-N    PIC 9 VALUE 1.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           DISPLAY 'START'.
+           SET WS-N UP BY 1.
+           ALTER MAIN-PARA TO PROCEED TO END-PARA.
+           DISPLAY 'END'.
+           STOP RUN.

@@ -1,0 +1,10 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+GE 01
+GE 02
+EQ 01
+EQ 03
+VAR 10
+VAR 15
+VAR 20

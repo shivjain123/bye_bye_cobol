@@ -1,0 +1,6 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A: .ABC......
+B: .ABC....ZZ
+C: QABC....ZZ

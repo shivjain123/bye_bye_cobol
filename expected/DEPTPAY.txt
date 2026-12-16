@@ -1,0 +1,9 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+Department Name: FINANCE             
+Department Location: SOUTHWEST   
+Manager FNAME: Millard        
+Manager NAME: Millard        
+Department AVG Salary: 000584795
+Number of employees: 019

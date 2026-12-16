@@ -1,0 +1,6 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+COUNT: 007
+PRICE: 0012345
+SMALL: 00
