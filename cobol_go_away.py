@@ -773,6 +773,36 @@ def convert_cond(cond):
 
 LINE_SEQ_TRIM = True   # LINE SEQUENTIAL writes drop trailing spaces (GnuCOBOL default). Compilers differ.
 
+def split_read_clauses(lines):
+    """Put AT END / NOT AT END / END-READ on their own lines (only inside a READ)."""
+    out, in_proc, in_read = [], False, False
+    for ln in lines:
+        body = ln[7:] if (len(ln) > 7 and ln[:6].strip().isdigit()) else ln
+        s = body.strip()
+        if "PROCEDURE DIVISION" in s.upper():
+            in_proc = True
+        if not in_proc or not s or s.startswith('*') or (len(ln) > 6 and ln[6] in '*/'):
+            out.append(ln)
+            continue
+        lits = []
+        m = re.sub(r"'[^']*'|\"[^\"]*\"", lambda x: (lits.append(x.group(0)) or f"\x01{len(lits) - 1}\x01"), s)
+        if re.search(r'(?<![\w-])READ(?![\w-])', m, re.IGNORECASE):
+            in_read = True
+        parts = [m]
+        if in_read:
+            parts = re.split(r'(?<![\w-])((?:NOT\s+)?AT\s+END|END-READ)(?![\w-])', m, flags=re.IGNORECASE)
+            parts = [p.strip() for p in parts if p.strip()]
+        if len(parts) > 1 and parts[-1] == '.':
+            parts[-2:] = [parts[-2] + '.']
+        if len(parts) <= 1:
+            out.append(ln)
+        else:
+            for p in parts:
+                out.append(' ' * 11 + re.sub(r'\x01(\d+)\x01', lambda x: lits[int(x.group(1))], p))
+        if m.endswith('.') or 'END-READ' in m.upper():
+            in_read = False
+    return out
+
 def build_file_map(code, fields):
     """SELECT + FD: FILE -> info, and record name -> (file, size)."""
     body = []
@@ -819,7 +849,7 @@ def build_file_map(code, fields):
         elif mode and t in ('INPUT', 'OUTPUT', 'EXTEND', 'I-O'):
             mode = t
         elif mode and t in files:
-            if mode in ('INPUT', 'I-O'):
+            if mode == 'I-O':
                 files[t]['ok'] = False
         else:
             mode = None
@@ -832,12 +862,34 @@ def build_file_map(code, fields):
 
 CSHARP_FILE_CLASS = """public sealed class CobolFile {
     System.IO.StreamWriter w;
+    System.IO.StreamReader r;
+    bool eof;
     readonly bool lines, trim;
     public CobolFile(bool lines, bool trim) { this.lines = lines; this.trim = trim; }
     public string Open(string path, bool extend) {
-        if (w != null) return "41";
+        if (w != null || r != null) return "41";
         try { w = new System.IO.StreamWriter(path, extend, System.Text.Encoding.Latin1); w.AutoFlush = true; return "00"; }
         catch (Exception) { return "30"; }
+    }
+    public string OpenInput(string path) {
+        if (w != null || r != null) return "41";
+        if (!System.IO.File.Exists(path)) return "35";
+        try { r = new System.IO.StreamReader(path, System.Text.Encoding.Latin1); eof = false; return "00"; }
+        catch (Exception) { return "30"; }
+    }
+    public string Read(CobolRecord rec, int size) {
+        if (r == null) return "47";
+        if (eof) return "46";
+        string s;
+        if (lines) s = r.ReadLine();
+        else {
+            var b = new char[size];
+            int n = r.ReadBlock(b, 0, size);
+            s = n == 0 ? null : new string(b, 0, n);
+        }
+        if (s == null) { eof = true; return "10"; }
+        rec.Set(0, size, s);
+        return "00";
     }
     public string Write(string rec) {
         if (w == null) return "48";
@@ -846,8 +898,8 @@ CSHARP_FILE_CLASS = """public sealed class CobolFile {
         return "00";
     }
     public string Close() {
-        if (w == null) return "42";
-        w.Dispose(); w = null;
+        if (w == null && r == null) return "42";
+        w?.Dispose(); r?.Dispose(); w = null; r = null;
         return "00";
     }
     public static void Must(string status) {
@@ -900,6 +952,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
             if not is_blank_or_comment:
                 last_idx = len(merged) - 1
     lines = merged
+    lines = split_read_clauses(lines)
     layout_fields = compute_layout(cobol_code)
     prop_map = PROP_MAP = build_prop_map(layout_fields)
     INIT_MAP = build_init_map(layout_fields)
@@ -935,6 +988,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     occurs_groups = {}  # level -> name (a stack of "in this OCCURS group")
     last_data_name = None  # most recent non-88 variable, used as the parent of 88-levels
     eval_stack = []        # open EVALUATE statements (they can nest)
+    read_stack = []
     loop_counter = [0]     # numbers generated for-loops so nested ones get distinct names
     pending_period = False   # the previous statement ended with a period: it must close every open IF/loop/EVALUATE
     occurs_depth = 0    # nesting depth
@@ -1102,6 +1156,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 for _ in range(max(0, open_braces(current_para["body"]))):
                     current_para["body"].append("            }")
                 eval_stack.clear()
+                read_stack.clear()
             pending_period = stripped.rstrip().endswith('.')
             is_area_a = (len(original) > 7 and original[7] != ' ')
             if is_area_a:
@@ -1633,7 +1688,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     u = t.upper()
                     if u in ('INPUT', 'OUTPUT', 'EXTEND', 'I-O'):
                         mode = u
-                    elif mode in ('OUTPUT', 'EXTEND') and u in files and files[u]['ok']:
+                    elif mode in ('INPUT', 'OUTPUT', 'EXTEND') and u in files and files[u]['ok']:
                         fi = files[u]
                         if fi['lit'] is not None:
                             path = '"' + fi['lit'].replace('\\', '\\\\').replace('"', '\\"') + '"'
@@ -1641,8 +1696,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                             path = fi['target'].replace('-', '_') + ".Trim()"
                         else:                                  # external name: used as the file name
                             path = '"' + fi['target'] + '"'
-                        ext = "true" if mode == 'EXTEND' else "false"
-                        out.append(file_call(u, f"F_{u.replace('-', '_')}.Open({path}, {ext})"))
+                        how = f"OpenInput({path})" if mode == 'INPUT' else f"Open({path}, {'true' if mode == 'EXTEND' else 'false'})"
+                        out.append(file_call(u, f"F_{u.replace('-', '_')}.{how}"))
                     else:
                         ok = False
                 if ok and out:
@@ -1652,6 +1707,42 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     emit(f"            // TODO: {stripped}")
                 continue
 
+            m_read = re.match(r'READ\s+([A-Z0-9-]+)(?:\s+NEXT)?(?:\s+RECORD)?(?:\s+INTO\s+([A-Z0-9-]+))?\.?$', stripped, re.IGNORECASE)
+            if m_read:
+                fname, into = m_read.group(1).upper(), m_read.group(2)
+                rname = next((r for r, v in file_recs.items() if v[0] == fname), None)
+                into_cs = into.replace('-', '_') if into else None
+                assert into_cs is not None
+                if fname in files and files[fname]['ok'] and rname and (not into or into_cs.upper() in LEN_MAP):
+                    loop_counter[0] += 1
+                    rv = f"_r{loop_counter[0]}"
+                    size = file_recs[rname][1]
+                    rec = f"REC_{rname.replace('-', '_')}"
+                    emit(f"            var {rv} = F_{fname.replace('-', '_')}.Read({rec}, {size});")
+                    emit("            " + file_call(fname, rv))
+                    check = len(current_para["body"]) - 1 if not files[fname]['status'] else None
+                    if into:
+                        emit(f'            if ({rv} == "00") {into_cs} = {rec}.Get(0, {size});')
+                    read_stack.append({'rv': rv, 'check': check, 'open': False})
+                else:
+                    emit(f"            // TODO: {stripped}")
+                    read_stack.append({'rv': None, 'check': None, 'open': False})
+                continue
+
+            m_end = re.match(r'(NOT\s+)?AT\s+END\.?$', stripped, re.IGNORECASE)
+            if m_end and read_stack:
+                rd = read_stack[-1]
+                test = "false" if rd['rv'] is None else f'{rd["rv"]} == "{"00" if m_end.group(1) else "10"}"'
+                emit(("            } else if (" if rd['open'] else "            if (") + test + ") {")
+                rd['open'] = True
+                if rd['check'] is not None and not m_end.group(1):     # AT END handles status 10 itself
+                    current_para["body"][rd['check']] = f'            if ({rd["rv"]} != "10") CobolFile.Must({rd["rv"]});'
+                continue
+
+            if stripped.rstrip('.').upper() == "END-READ":
+                if read_stack and read_stack.pop()['open']:
+                    emit("            }")
+                continue
             m_close = re.match(r'CLOSE\s+(.+?)\.?$', stripped, re.IGNORECASE)
             if m_close:
                 names = m_close.group(1).upper().replace(',', ' ').split()
