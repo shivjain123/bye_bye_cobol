@@ -1,0 +1,11 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+A=[012304N67890ABCD]
+B=[0123]
+C=[04N]
+D NEGATIVE
+E=[0124]
+F=[04E]
+G=[007] H=[01K]
+I=[000000{00000    ]

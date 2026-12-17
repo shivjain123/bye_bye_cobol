@@ -4,19 +4,85 @@ using System;
 
 public class CobolProgram {
     // --- Record layouts: @offset len bytes (calculated from the DATA DIVISION) ---
-    //   01 WS-N  @0 len 1
+    //   01 WS-REC  @0 len 16
+    //     05 WS-A  @0 len 4
+    //     05 WS-B  @4 len 3
+    //     05 WS-C  @7 len 5
+    //     05 WS-NAME  @12 len 4
+    //   01 WS-RAW  @0 len 16 REDEFINES WS-REC
+    //   01 WS-COPY  @0 len 16
+    //   01 WS-X  @0 len 4
+    //   01 WS-SGN  @0 len 3
+    //   01 WS-SGN-RAW  @0 len 3 REDEFINES WS-SGN
+    //   01 WS-V  @0 len 3
+    //   01 WS-NV  @0 len 3
+    //   01 WS-NV-RAW  @0 len 3 REDEFINES WS-NV
 
     // --- Record buffers: one per 01-level record (REDEFINES shares the same buffer) ---
-    public static CobolRecord REC_WS_N = new CobolRecord(1);
+    public static CobolRecord REC_WS_REC = new CobolRecord(16);
+    public static CobolRecord REC_WS_RAW = REC_WS_REC;
+    public static CobolRecord REC_WS_COPY = new CobolRecord(16);
+    public static CobolRecord REC_WS_X = new CobolRecord(4);
+    public static CobolRecord REC_WS_SGN = new CobolRecord(3);
+    public static CobolRecord REC_WS_SGN_RAW = REC_WS_SGN;
+    public static CobolRecord REC_WS_V = new CobolRecord(3);
+    public static CobolRecord REC_WS_NV = new CobolRecord(3);
+    public static CobolRecord REC_WS_NV_RAW = REC_WS_NV;
 
     // --- Variables ---
-        public static int WS_N = 1;
+        public static string WS_REC { get => REC_WS_REC.Get(0, 16); set => REC_WS_REC.Set(0, 16, value); }
+        public static int WS_A { get => (int)REC_WS_REC.GetNum(0, 4, 0, false, "D"); set => REC_WS_REC.SetNum(0, 4, 0, false, "D", value); }
+        public static int WS_B { get => (int)REC_WS_REC.GetNum(4, 3, 0, true, "D"); set => REC_WS_REC.SetNum(4, 3, 0, true, "D", value); }
+        public static decimal WS_C { get => REC_WS_REC.GetNum(7, 5, 2, false, "D"); set => REC_WS_REC.SetNum(7, 5, 2, false, "D", value); }
+        public static string WS_NAME { get => REC_WS_REC.Get(12, 4); set => REC_WS_REC.Set(12, 4, value); }
+        public static string WS_RAW { get => REC_WS_RAW.Get(0, 16); set => REC_WS_RAW.Set(0, 16, value); }
+        public static string WS_COPY { get => REC_WS_COPY.Get(0, 16); set => REC_WS_COPY.Set(0, 16, value); }
+        public static int WS_X { get => (int)REC_WS_X.GetNum(0, 4, 0, false, "D"); set => REC_WS_X.SetNum(0, 4, 0, false, "D", value); }
+        public static int WS_SGN { get => (int)REC_WS_SGN.GetNum(0, 3, 0, true, "D"); set => REC_WS_SGN.SetNum(0, 3, 0, true, "D", value); }
+        public static string WS_SGN_RAW { get => REC_WS_SGN_RAW.Get(0, 3); set => REC_WS_SGN_RAW.Set(0, 3, value); }
+        public static int WS_V { get => (int)REC_WS_V.GetNum(0, 3, 0, false, "D"); set => REC_WS_V.SetNum(0, 3, 0, false, "D", value); }
+        public static int WS_NV { get => (int)REC_WS_NV.GetNum(0, 3, 0, true, "D"); set => REC_WS_NV.SetNum(0, 3, 0, true, "D", value); }
+        public static string WS_NV_RAW { get => REC_WS_NV_RAW.Get(0, 3); set => REC_WS_NV_RAW.Set(0, 3, value); }
+
+    // --- Initial values of COMP / COMP-3 fields (they live inside the record buffers) ---
+    static CobolProgram() {
+        WS_A = 0;
+        WS_B = 0;
+        WS_C = 0;
+        WS_X = 0;
+        WS_SGN = 0;
+        WS_V = 7;
+        WS_NV = -12;
+    }
 
     public static void MAIN_PARA() {
-            Console.WriteLine("START");
-            // TODO (not translated): SET WS-N UP BY 1.
-            // TODO (not translated): ALTER MAIN-PARA TO PROCEED TO END-PARA.
-            Console.WriteLine("END");
+            WS_A = (int)CobolHelpers.Fit(123, 4, 0);
+            WS_B = (int)CobolHelpers.FitS(-45, 3, 0);
+            WS_C = CobolHelpers.Fit(678.9M, 3, 2);
+            WS_NAME = "ABCD";
+            Console.WriteLine("A=[" + CobolHelpers.CobolStr(WS_RAW) + "]");
+            WS_COPY = WS_RAW;
+            WS_A = (int)CobolHelpers.Fit(0, 4, 0);
+            WS_B = (int)CobolHelpers.FitS(0, 3, 0);
+            WS_C = CobolHelpers.Fit(0, 3, 2);
+            WS_RAW = WS_COPY;
+            WS_X = (int)CobolHelpers.Fit(WS_A, 4, 0);
+            Console.WriteLine("B=[" + CobolHelpers.FmtNum(WS_X, 4, 0) + "]");
+            WS_SGN = (int)CobolHelpers.FitS(WS_B, 3, 0);
+            Console.WriteLine("C=[" + CobolHelpers.CobolStr(WS_SGN_RAW) + "]");
+            if (WS_B < 0) {
+            Console.WriteLine("D NEGATIVE");
+            }
+            WS_X = (int)CobolHelpers.Fit((decimal)(WS_X) + ((decimal)(1)), 4, 0);
+            Console.WriteLine("E=[" + CobolHelpers.FmtNum(WS_X, 4, 0) + "]");
+            WS_SGN = (int)CobolHelpers.FitS(45, 3, 0);
+            Console.WriteLine("F=[" + CobolHelpers.CobolStr(WS_SGN_RAW) + "]");
+            Console.WriteLine("G=[" + CobolHelpers.FmtNum(WS_V, 3, 0) + "] H=[" + CobolHelpers.CobolStr(WS_NV_RAW) + "]");
+            REC_WS_REC.Set(0, 16, "");
+            WS_A = 0;
+            WS_B = 0;
+            WS_C = 0;
+            Console.WriteLine("I=[" + CobolHelpers.CobolStr(WS_RAW) + "]");
             Environment.Exit(0);
     }
 
@@ -53,7 +119,19 @@ public sealed class CobolRecord {
     public decimal GetNum(int off, int len, int decD, bool isSigned, string kind) {
         decimal r = 0;
         bool neg = false;
-        if (kind == "P") {
+        if (kind == "D") {
+            for (int i = 0; i < len; i++) {
+                char c = Buf[off + i];
+                int d = 0;
+                if (c >= '0' && c <= '9') d = c - '0';
+                else if (isSigned && i == len - 1) {
+                    int p = "{ABCDEFGHI".IndexOf(c), q = "}JKLMNOPQR".IndexOf(c);
+                    if (p >= 0) d = p;
+                    else if (q >= 0) { d = q; neg = true; }
+                }
+                r = r * 10 + d;
+            }
+        } else if (kind == "P") {
             for (int i = 0; i < len; i++) {
                 int b = Buf[off + i] & 0xFF, hi = b >> 4, lo = b & 0x0F;
                 r = r * 10 + (hi > 9 ? 0 : hi);
@@ -75,7 +153,16 @@ public sealed class CobolRecord {
         for (int i = 0; i < decD; i++) sc *= 10;
         decimal a = Math.Truncate(Math.Abs(v) * sc);
         bool neg = isSigned && v < 0 && a != 0;
-        if (kind == "P") {
+        if (kind == "D") {
+            string s = a.ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
+            if (s.Length > len) s = s.Substring(s.Length - len);
+            s = s.PadLeft(len, '0');
+            for (int i = 0; i < len; i++) {
+                char c = s[i];
+                if (isSigned && i == len - 1) c = neg ? "}JKLMNOPQR"[c - '0'] : "{ABCDEFGHI"[c - '0'];
+                Buf[off + i] = c;
+            }
+        } else if (kind == "P") {
             int nd = len * 2 - 1;
             string s = a.ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
             if (s.Length > nd) s = s.Substring(s.Length - nd);

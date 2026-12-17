@@ -335,6 +335,7 @@ def compute_layout(cobol_code):
             'occurs': int(occ.group(1)) if occ else 1,
             'pic': pic.group(1) if pic else None,
             'usage': usage.group(1).upper() if usage else None,
+            'sign_clause': bool(re.search(r'\bSIGN\b', rest, re.IGNORECASE)),
         }
 
         while stack and stack[-1]['level'] >= level:
@@ -629,9 +630,12 @@ def build_numbuf_map(fields):
         if pic is None or f['name'] == 'FILLER' or f['in_occurs'] or is_edited_pic(pic):
             continue
         usage = f['usage']
-        kind = "P" if usage in PACKED_USAGES else "B" if usage in BINARY_USAGES else None
+        kind = "P" if usage in PACKED_USAGES else "B" if usage in BINARY_USAGES else ("D" if usage is None else None)
         p = expand_pic(pic)
         if kind is None or 'X' in p or 'A' in p:
+            continue
+        if kind == "D" and f.get('sign_clause'):
+            COPY_WARNINGS.append(f"{f['name']} has a SIGN clause: its size and sign storage are not handled, it stays a plain variable")
             continue
         right = p.partition('V')[2]
         out[f['name'].replace('-', '_').upper()] = (f['root'].replace('-', '_'), f['offset'], f['size'],
@@ -1699,7 +1703,19 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     public decimal GetNum(int off, int len, int decD, bool isSigned, string kind) {
         decimal r = 0;
         bool neg = false;
-        if (kind == "P") {
+        if (kind == "D") {
+            for (int i = 0; i < len; i++) {
+                char c = Buf[off + i];
+                int d = 0;
+                if (c >= '0' && c <= '9') d = c - '0';
+                else if (isSigned && i == len - 1) {
+                    int p = "{ABCDEFGHI".IndexOf(c), q = "}JKLMNOPQR".IndexOf(c);
+                    if (p >= 0) d = p;
+                    else if (q >= 0) { d = q; neg = true; }
+                }
+                r = r * 10 + d;
+            }
+        } else if (kind == "P") {
             for (int i = 0; i < len; i++) {
                 int b = Buf[off + i] & 0xFF, hi = b >> 4, lo = b & 0x0F;
                 r = r * 10 + (hi > 9 ? 0 : hi);
@@ -1721,7 +1737,16 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         for (int i = 0; i < decD; i++) sc *= 10;
         decimal a = Math.Truncate(Math.Abs(v) * sc);
         bool neg = isSigned && v < 0 && a != 0;
-        if (kind == "P") {
+        if (kind == "D") {
+            string s = a.ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
+            if (s.Length > len) s = s.Substring(s.Length - len);
+            s = s.PadLeft(len, '0');
+            for (int i = 0; i < len; i++) {
+                char c = s[i];
+                if (isSigned && i == len - 1) c = neg ? "}JKLMNOPQR"[c - '0'] : "{ABCDEFGHI"[c - '0'];
+                Buf[off + i] = c;
+            }
+        } else if (kind == "P") {
             int nd = len * 2 - 1;
             string s = a.ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
             if (s.Length > nd) s = s.Substring(s.Length - nd);
