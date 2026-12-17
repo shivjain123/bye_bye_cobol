@@ -1,0 +1,29 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. FILEWRITE.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT OUT-FILE ASSIGN TO 'report.txt'
+               ORGANIZATION IS LINE SEQUENTIAL
+               FILE STATUS IS WS-FS.
+       DATA DIVISION.
+       FILE SECTION.
+       FD OUT-FILE.
+       01 OUT-REC PIC X(40).
+       WORKING-STORAGE SECTION.
+       01 WS-FS PIC XX.
+       01 WS-LINE.
+          05 WS-NAME  PIC X(8).
+          05 WS-AMT   PIC 9(5).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           OPEN OUTPUT OUT-FILE
+           DISPLAY 'OPEN ' WS-FS
+           MOVE 'HELLO FROM COBOL' TO OUT-REC
+           WRITE OUT-REC
+           MOVE 'APPLES' TO WS-NAME
+           MOVE 42 TO WS-AMT
+           WRITE OUT-REC FROM WS-LINE
+           CLOSE OUT-FILE
+           DISPLAY 'CLOSE ' WS-FS
+           STOP RUN.

@@ -771,6 +771,91 @@ def convert_cond(cond):
     c = re.sub(r'\x01(\d+)\x01', lambda m: lits[int(m.group(1))], c)   # put the quoted text back
     return normalize_strings(c)
 
+LINE_SEQ_TRIM = True   # LINE SEQUENTIAL writes drop trailing spaces (GnuCOBOL default). Compilers differ.
+
+def build_file_map(code, fields):
+    """SELECT + FD: FILE -> info, and record name -> (file, size)."""
+    body = []
+    for ln in code.split('\n'):
+        if len(ln) > 6 and ln[6] in '*/':
+            continue
+        head = ln[:6].strip()
+        body.append(ln[7:] if (len(ln) > 7 and (head == '' or head.isdigit())) else ln)
+    text = '\n'.join(body)
+    lits = []
+    masked = re.sub(r"'[^'\n]*'|\"[^\"\n]*\"", lambda m: (lits.append(m.group(0)) or f"\x01{len(lits) - 1}\x01"), text)
+    files, recs, cur = {}, {}, None
+    sizes = {f['name']: f['size'] for f in fields if f['level'] == 1}
+    for st in re.split(r'\.(?=\s|$)', masked):
+        s = ' '.join(st.split()).upper()
+        if "PROCEDURE DIVISION" in s:
+            break
+        sel = re.match(r'SELECT (?:OPTIONAL )?([A-Z0-9-]+) (.*)', s)
+        if sel:
+            name, rest = sel.groups()
+            a = re.search(r'\bASSIGN (?:TO )?(\x01\d+\x01|[A-Z0-9-]+)', rest)
+            fs = re.search(r'\bSTATUS (?:IS )?([A-Z0-9-]+)', rest)
+            target = a.group(1) if a else name
+            lit = lits[int(target[1:-1])][1:-1] if target.startswith('\x01') else None
+            files[name] = {'lit': lit, 'target': target, 'status': fs.group(1) if fs else None,
+                           'lines': 'LINE SEQUENTIAL' in rest,
+                           'ok': not re.search(r'\b(INDEXED|RELATIVE)\b', rest)}
+            continue
+        fd = re.match(r'FD ([A-Z0-9-]+)', s)
+        if fd:
+            cur = fd.group(1)
+        elif re.search(r'\b(SECTION|DIVISION)\b', s):
+            cur = None
+        else:
+            r = re.match(r'0?1 ([A-Z0-9-]+)', s)
+            if r and cur:
+                if any(v[0] == cur for v in recs.values()):
+                    COPY_WARNINGS.append(f"FD {cur} has several 01 records: they should share memory, but don't yet")
+                recs[r.group(1)] = (cur, sizes.get(r.group(1), 0))
+    mode = None                      # files opened for reading are not supported yet
+    for t in re.findall(r'[A-Z0-9-]+', masked.upper()):
+        if t == 'OPEN':
+            mode = '?'
+        elif mode and t in ('INPUT', 'OUTPUT', 'EXTEND', 'I-O'):
+            mode = t
+        elif mode and t in files:
+            if mode in ('INPUT', 'I-O'):
+                files[t]['ok'] = False
+        else:
+            mode = None
+    if files:
+        for f in fields:
+            pic = (f['pic'] or '').upper()
+            if f['has_value'] and pic and (f['name'] == 'FILLER' or 'X' in pic or 'A' in pic):
+                COPY_WARNINGS.append(f"text VALUE on {f['name']} is not in the record buffer yet: it may be blank in a written record")
+    return files, recs
+
+CSHARP_FILE_CLASS = """public sealed class CobolFile {
+    System.IO.StreamWriter w;
+    readonly bool lines, trim;
+    public CobolFile(bool lines, bool trim) { this.lines = lines; this.trim = trim; }
+    public string Open(string path, bool extend) {
+        if (w != null) return "41";
+        try { w = new System.IO.StreamWriter(path, extend, System.Text.Encoding.Latin1); w.AutoFlush = true; return "00"; }
+        catch (Exception) { return "30"; }
+    }
+    public string Write(string rec) {
+        if (w == null) return "48";
+        if (lines) w.WriteLine(trim ? rec.TrimEnd(' ') : rec);
+        else w.Write(rec);
+        return "00";
+    }
+    public string Close() {
+        if (w == null) return "42";
+        w.Dispose(); w = null;
+        return "00";
+    }
+    public static void Must(string status) {
+        if (status != "00") { Console.Error.WriteLine("File error, status " + status); Environment.Exit(1); }
+    }
+}
+"""
+
 def translate_cobol_to_csharp(cobol_code, src_dir=None):
     global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP
     cobol_code = expand_copybooks(cobol_code, src_dir)
@@ -825,6 +910,19 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     TYPE_MAP.setdefault('RETURN_CODE', 'int')      # the RETURN-CODE special register: stores into it are cast to int
 
     csharp_vars = []
+    files, file_recs = build_file_map(cobol_code, layout_fields)
+    for fname, fi in files.items():
+        if fi['ok']:
+            csharp_vars.append(f"        public static CobolFile F_{fname.replace('-', '_')} = new CobolFile("
+                               f"{str(fi['lines']).lower()}, {str(LINE_SEQ_TRIM).lower()});")
+
+    def file_call(fname, call):
+        status = files[fname]['status']
+        if not status:
+            return f"CobolFile.Must({call});"
+        v = status.replace('-', '_')
+        info = NUM_MAP.get(v)
+        return f"{v} = ({info[2]})CobolHelpers.ParseNum({call});" if info else f"{v} = {call};"
     init_stmts = []
     paragraphs = []
     current_para = None
@@ -1528,6 +1626,59 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 emit("            Environment.Exit(0);")
                 continue
             
+            m_open = re.match(r'OPEN\s+(.+?)\.?$', stripped, re.IGNORECASE)
+            if m_open:
+                mode, out, ok = None, [], True
+                for t in m_open.group(1).replace(',', ' ').split():
+                    u = t.upper()
+                    if u in ('INPUT', 'OUTPUT', 'EXTEND', 'I-O'):
+                        mode = u
+                    elif mode in ('OUTPUT', 'EXTEND') and u in files and files[u]['ok']:
+                        fi = files[u]
+                        if fi['lit'] is not None:
+                            path = '"' + fi['lit'].replace('\\', '\\\\').replace('"', '\\"') + '"'
+                        elif fi['target'].replace('-', '_') in LEN_MAP:          # file name held in a variable
+                            path = fi['target'].replace('-', '_') + ".Trim()"
+                        else:                                  # external name: used as the file name
+                            path = '"' + fi['target'] + '"'
+                        ext = "true" if mode == 'EXTEND' else "false"
+                        out.append(file_call(u, f"F_{u.replace('-', '_')}.Open({path}, {ext})"))
+                    else:
+                        ok = False
+                if ok and out:
+                    for s in out:
+                        emit("            " + s)
+                else:
+                    emit(f"            // TODO: {stripped}")
+                continue
+
+            m_close = re.match(r'CLOSE\s+(.+?)\.?$', stripped, re.IGNORECASE)
+            if m_close:
+                names = m_close.group(1).upper().replace(',', ' ').split()
+                if all(n in files and files[n]['ok'] for n in names):
+                    for n in names:
+                        emit("            " + file_call(n, f"F_{n.replace('-', '_')}.Close()"))
+                else:
+                    emit(f"            // TODO: {stripped}")
+                continue
+
+            m_wr = re.match(r'''WRITE\s+([A-Z0-9-]+)(?:\s+FROM\s+('[^']*'|"[^"]*"|[A-Z0-9-]+))?\.?$''', stripped, re.IGNORECASE)
+            if m_wr:
+                rname, src = m_wr.group(1).upper(), m_wr.group(2)
+                fname, size = file_recs.get(rname, (None, 0))
+                src_cs = None
+                if src and src[0] in "'\"":
+                    src_cs = normalize_strings(src)
+                elif src and src.upper().replace('-', '_') in LEN_MAP:
+                    src_cs = src.replace('-', '_')
+                if fname in files and files[fname]['ok'] and (not src or src_cs):
+                    rec = f"REC_{rname.replace('-', '_')}"
+                    if src:
+                        emit(f"            {rec}.Set(0, {size}, {src_cs});")
+                    emit("            " + file_call(fname, f"F_{fname.replace('-', '_')}.Write({rec}.Get(0, {size}))"))
+                else:
+                    emit(f"            // TODO: {stripped}")
+                continue
             if stripped.rstrip('.') == "STOP RUN":
                 emit("            Environment.Exit(@RC@);"); continue
             if stripped.rstrip('.') == "GOBACK":
@@ -2008,6 +2159,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     }
 }
 """
+    if files:
+        csharp_code += CSHARP_FILE_CLASS
     return csharp_code
 
 if __name__ == "__main__":
