@@ -5,7 +5,6 @@
 // TODO (not translated): EXEC SQL FETCH CUR1 INTO :CUSTOMER-RECORD END-EXEC.
 // TODO: WRITE REPREC AFTER ADVANCING 2 LINES.
 // TODO: CALL 'DSNTIAR' USING SQLCA ERROR-MESSAGE ERROR-TEXT-LEN.
-WARNING: text VALUE on UD-ERROR-MESSAGE is not in the record buffer yet: it may be blank in a written record
 EXIT CODE: 1000
 ----- output -----
 ERROR AT OPEN CUR1

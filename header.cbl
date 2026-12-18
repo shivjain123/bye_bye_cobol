@@ -1,0 +1,18 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. HEADER.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-TITLE PIC X(10) VALUE 'STOCK'.
+       01 WS-HEADER.
+          05 FILLER PIC X(7) VALUE 'NAME'.
+          05 FILLER PIC X(5) VALUE 'QTY'.
+       01 WS-DASH PIC X(12) VALUE ALL '-'.
+       01 WS-MIX.
+          05 FILLER PIC X(3) VALUE ALL '=*'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           DISPLAY '[' WS-TITLE ']'
+           DISPLAY '[' WS-HEADER ']'
+           DISPLAY WS-DASH
+           DISPLAY WS-MIX
+           STOP RUN.

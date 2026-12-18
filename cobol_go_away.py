@@ -344,6 +344,8 @@ def compute_layout(cobol_code):
         item['root'] = stack[0]['item']['name'] if stack else name
         item['in_occurs'] = item['occurs'] > 1 or any(g['item']['occurs'] > 1 for g in stack)
         item['has_value'] = bool(re.search(r'\bVALUES?\b', rest, re.IGNORECASE))
+        vm = re.search(r'''\bVALUES?\s+(?:(?:IS|ARE)\s+)?((?:ALL\s+)?(?:'[^']*'|"[^"]*"|[A-Z0-9+\-.]+))''', rest, re.IGNORECASE)
+        item['value'] = vm.group(1) if vm else None
 
         if level == 1:
             offset = 0
@@ -773,6 +775,38 @@ def convert_cond(cond):
 
 LINE_SEQ_TRIM = True   # LINE SEQUENTIAL writes drop trailing spaces (GnuCOBOL default). Compilers differ.
 
+def text_value_inits(fields):
+    """C# statements that write text VALUEs (FILLER too) into the record buffers."""
+    out = []
+    for f in fields:
+        v, pic = f['value'], f['pic']
+        if v is None:
+            continue
+        is_text = pic is None or 'X' in pic.upper() or 'A' in pic.upper() or is_edited_pic(pic)
+        if not is_text:
+            if f['name'] == 'FILLER':
+                COPY_WARNINGS.append(f"numeric VALUE {v} on a FILLER is not set yet")
+            continue
+        if pic is None or f['in_occurs']:
+            COPY_WARNINGS.append(f"VALUE {v} on {f['name']} (group or OCCURS) is not in the buffer yet")
+            continue
+        all_m = re.match(r'ALL\s+', v, re.IGNORECASE)
+        body = v[all_m.end():] if all_m else v
+        n = f['size']
+        ch = FIGURATIVE.get(body.upper())
+        if ch:
+            expr = f"new string({ch}, {n})"
+        elif body[0] in "'\"":
+            inner = body[1:-1]
+            if all_m and inner and '\\' not in inner:
+                body = body[0] + (inner * n)[:n] + body[0]
+            expr = normalize_strings(body)
+        else:
+            COPY_WARNINGS.append(f"VALUE {v} on {f['name']} is not understood, left blank")
+            continue
+        out.append(f"REC_{f['root'].replace('-', '_')}.Set({f['offset']}, {n}, {expr});")
+    return out
+
 def split_read_clauses(lines):
     """Put AT END / NOT AT END / END-READ on their own lines (only inside a READ)."""
     out, in_proc, in_read = [], False, False
@@ -853,11 +887,6 @@ def build_file_map(code, fields):
                 files[t]['ok'] = False
         else:
             mode = None
-    if files:
-        for f in fields:
-            pic = (f['pic'] or '').upper()
-            if f['has_value'] and pic and (f['name'] == 'FILLER' or 'X' in pic or 'A' in pic):
-                COPY_WARNINGS.append(f"text VALUE on {f['name']} is not in the record buffer yet: it may be blank in a written record")
     return files, recs
 
 CSHARP_FILE_CLASS = """public sealed class CobolFile {
@@ -1097,6 +1126,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
             if m:
                 level, name, pic, usage, value = m.groups()
                 cs_name = name.replace('-', '_')
+                if cs_name.upper() == 'FILLER':
+                    continue
 
                 if cs_name not in declared_names:
                     declared_names.add(cs_name)
@@ -1137,7 +1168,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                                     init_stmts.append(f"// TODO: VALUE {vv} for {cs_name}")
                             else:
                                 init_stmts.append(f"{cs_name} = 0;")
-                        elif cs_type == "string" and not value and cs_name.upper() in prop_map:
+                        elif cs_type == "string" and cs_name.upper() in prop_map:
                             rec, off, ln = prop_map[cs_name.upper()]
                             csharp_vars.append(
                                 f"        public static string {cs_name} {{ get => REC_{rec}.Get({off}, {ln}); set => REC_{rec}.Set({off}, {ln}, value); }}")
@@ -1875,6 +1906,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         csharp_code += "    // --- Built-ins (RETURN-CODE, EIB fields, DFHAID attention keys) ---\n"
         csharp_code += "\n".join(cics_lines) + "\n\n"
 
+    init_stmts += text_value_inits(layout_fields)
     if init_stmts:
         csharp_code += "    // --- Initial values of COMP / COMP-3 fields (they live inside the record buffers) ---\n"
         csharp_code += "    static CobolProgram() {\n"
