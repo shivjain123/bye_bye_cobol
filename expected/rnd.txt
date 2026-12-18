@@ -1,0 +1,16 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+TRUNC 002
+ROUND 003
+D1 22
+D2 23
+D3 24
+N -0023
+ERR1 999
+OK2 08
+DIV0 005
+DIV 014
+ERR4 08
+ERR5
+END

@@ -816,6 +816,57 @@ def text_value_inits(fields):
         out.append(f"REC_{f['root'].replace('-', '_')}.Set({f['offset']}, {n}, {expr});")
     return out
 
+SE_VERBS = ('ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE', 'COMPUTE')
+SE_HEAD = re.compile(r'(?:NOT\s+)?(?:ON\s+)?SIZE\s+ERROR(?![\w-])', re.IGNORECASE)
+SE_SPLIT = re.compile(r'(?<![\w-])((?:NOT\s+)?(?:ON\s+)?SIZE\s+ERROR|END-(?:ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE))(?![\w-])', re.IGNORECASE)
+SE_END = re.compile(r'END-(?:ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE)\.?', re.IGNORECASE)
+
+def mark_size_errors(lines):
+    """Arithmetic with an ON SIZE ERROR clause: tag the verb line with @SE and put every clause on its own line."""
+    def split_seq(ln):
+        base = 7 if (len(ln) > 7 and ln[:6].strip().isdigit()) else 0
+        return ln[:base], ln[base:]
+
+    def skip(ln):
+        s = split_seq(ln)[1].strip()
+        return (len(ln) > 6 and ln[6] in '*/') or not s or s.startswith('*')
+
+    out, in_proc, active = [], False, False
+    for i, ln in enumerate(lines):
+        pre, body = split_seq(ln)
+        s = body.strip()
+        if "PROCEDURE DIVISION" in s.upper():
+            in_proc = True
+        first = s.upper().split(None, 1)[0].rstrip('.') if s else ''
+        if not in_proc or skip(ln) or not (active or first in SE_VERBS):
+            out.append(ln)
+            continue
+        lits = []
+        m = re.sub(r"'[^']*'|\"[^\"]*\"", lambda x: (lits.append(x.group(0)) or f"\x01{len(lits) - 1}\x01"), s)
+        pieces = [p.strip() for p in SE_SPLIT.split(m) if p.strip()]
+        if len(pieces) > 1 and pieces[-1] == '.':
+            pieces[-2:] = [pieces[-2] + '.']
+        tag = False
+        if not active:
+            nxt = next((split_seq(l)[1].strip() for l in lines[i + 1:] if not skip(l)), '')
+            if any(SE_HEAD.fullmatch(p) for p in pieces) or SE_HEAD.match(nxt):
+                active = tag = True
+        if not active:
+            out.append(ln)
+            continue
+        if len(pieces) == 1:
+            if tag:
+                lead = len(body) - len(body.lstrip())
+                ln = pre + body[:lead] + '@SE ' + body[lead:]
+            out.append(ln)
+        else:
+            for k, p in enumerate(pieces):
+                out.append(' ' * 11 + ('@SE ' if tag and k == 0 else '')
+                           + re.sub(r'\x01(\d+)\x01', lambda x: lits[int(x.group(1))], p))
+        if m.rstrip().endswith('.') or any(SE_END.fullmatch(p) for p in pieces):
+            active = False
+    return out
+
 def split_read_clauses(lines):
     """Put AT END / NOT AT END / END-READ on their own lines (only inside a READ)."""
     out, in_proc, in_read = [], False, False
@@ -991,6 +1042,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 last_idx = len(merged) - 1
     lines = merged
     lines = split_read_clauses(lines)
+    lines = mark_size_errors(lines)
     layout_fields = compute_layout(cobol_code)
     prop_map = PROP_MAP = build_prop_map(layout_fields)
     INIT_MAP = build_init_map(layout_fields)
@@ -1027,6 +1079,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     last_data_name = None  # most recent non-88 variable, used as the parent of 88-levels
     eval_stack = []        # open EVALUATE statements (they can nest)
     read_stack = []
+    se_stack = []
     loop_counter = [0]     # numbers generated for-loops so nested ones get distinct names
     pending_period = False   # the previous statement ended with a period: it must close every open IF/loop/EVALUATE
     occurs_depth = 0    # nesting depth
@@ -1050,6 +1103,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
 
         if not stripped or stripped.startswith('*'):
             continue
+
+        size_err = False
+        if stripped.startswith('@SE '):
+            size_err, stripped = True, stripped[4:]
 
         if current_section == "PROCEDURE" and not stripped.upper().startswith("EXEC"):
             stripped = drop_qualifiers(stripped)
@@ -1077,7 +1134,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         if upper.startswith("RECORDING MODE"): continue
         if upper.startswith("RECORD IS"): continue
         if upper.startswith("FROM ") and "DEPENDING" not in upper: continue
-        if upper.startswith("ON "): continue
+        if upper.startswith("ON ") and not upper.startswith("ON SIZE"): continue
         if upper.startswith("ORGANIZATION"): continue
         if upper.startswith("ACCESS MODE"): continue
         if upper.startswith("RECORD KEY"): continue
@@ -1197,6 +1254,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     current_para["body"].append("            }")
                 eval_stack.clear()
                 read_stack.clear()
+                se_stack.clear()
             pending_period = stripped.rstrip().endswith('.')
             is_area_a = (len(original) > 7 and original[7] != ' ')
             if is_area_a:
@@ -1350,7 +1408,134 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     emit(f"            // TODO: {stripped}")
                 continue
 
-            # --- ADD / SUBTRACT / COMPUTE with decimal math and COBOL-style truncating stores ---
+            # --- ROUNDED / ON SIZE ERROR on ADD, SUBTRACT, MULTIPLY, DIVIDE, COMPUTE ---
+            m_endar = re.match(r'END-(ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE)\.?$', stripped, re.IGNORECASE)
+            if m_endar and se_stack and se_stack[-1]['verb'] == m_endar.group(1).upper():
+                se = se_stack.pop()
+                if se['open']:
+                    emit("            }")
+                if se['block']:
+                    emit("            }")
+                continue
+
+            m_se = re.match(r'(NOT\s+)?(?:ON\s+)?SIZE\s+ERROR\.?$', stripped, re.IGNORECASE)
+            if m_se:
+                if not se_stack:
+                    emit(f"            // TODO (SIZE ERROR clause without its statement): {stripped}")
+                    continue
+                se = se_stack[-1]
+                if se['open']:
+                    emit("            }")
+                test = "false" if se['f'] is None else ("!" + se['f'] if m_se.group(1) else se['f'])
+                emit(f"            if ({test}) {{")
+                se['open'] = True
+                continue
+
+            if ((size_err or re.search(r'(?<![A-Z0-9-])ROUNDED(?![A-Z0-9-])', stripped, re.IGNORECASE))
+                    and re.match(r'(?:ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE)\s', stripped, re.IGNORECASE)):
+                verb = stripped.split()[0].upper()
+                txt = stripped.rstrip().rstrip('.').strip()
+                su = txt.upper()
+
+                def _op(x):
+                    x = hyphens_to_underscores(x.strip().strip(',').rstrip('.'))
+                    return add_decimal_suffix(rewrite_subscripts(replace_figurative_constants(x)))
+
+                def _tg(text):                      # "A ROUNDED B" -> [[A, True], [B, False]]
+                    res = []
+                    for tk in text.replace(',', ' ').split():
+                        if tk.upper() == 'ROUNDED' and res:
+                            res[-1][1] = True
+                        else:
+                            res.append([tk, False])
+                    return res
+
+                def _sm(items):
+                    return "(decimal)(" + items[0] + ")" + "".join(f" + ({i})" for i in items[1:])
+
+                def _tinfo(t):
+                    tg = rewrite_subscripts(hyphens_to_underscores(t.strip().rstrip('.')))
+                    inf = NUM_MAP.get(tg.upper())
+                    ct = TYPE_MAP.get(re.sub(r'\[.*$', '', tg).upper())
+                    return inf, (inf[1] if inf else (0 if ct in ('int', 'long') else None))
+
+                stores = None                       # list of (target, rounded, C# value)
+                if '**' not in txt and not re.search(r'(?<![A-Z0-9-])REMAINDER(?![A-Z0-9-])|ROUNDED\s+MODE', su):
+                    if verb == 'COMPUTE':
+                        mc = re.match(r'COMPUTE\s+([A-Z0-9-]+(?:\([^()]*\))?)(\s+ROUNDED)?\s*=\s*(.+)$', txt, re.IGNORECASE)
+                        if mc:
+                            ex = decimalize(rewrite_subscripts(replace_figurative_constants(hyphens_to_underscores(mc.group(3)))))
+                            stores = [(mc.group(1), bool(mc.group(2)), ex)]
+                    elif verb == 'ADD':
+                        ma = re.match(r'ADD\s+(.+?)\s+TO\s+(.+?)(?:\s+GIVING\s+(.+))?$', txt, re.IGNORECASE)
+                        if ma:
+                            ops = [_op(tk) for tk in ma.group(1).replace(',', ' ').split()]
+                            if ma.group(3):
+                                more = [_op(tk) for tk in ma.group(2).replace(',', ' ').split() if tk.upper() != 'ROUNDED']
+                                stores = [(t, r, _sm(ops + more)) for t, r in _tg(ma.group(3))]
+                            else:
+                                stores = [(t, r, f"(decimal)({_op(t)}) + ({_sm(ops)})") for t, r in _tg(ma.group(2))]
+                    elif verb == 'SUBTRACT':
+                        ms = re.match(r'SUBTRACT\s+(.+?)\s+FROM\s+(.+?)(?:\s+GIVING\s+(.+))?$', txt, re.IGNORECASE)
+                        if ms:
+                            ops = [_op(tk) for tk in ms.group(1).replace(',', ' ').split()]
+                            if ms.group(3):
+                                stores = [(t, r, f"(decimal)({_op(ms.group(2))}) - ({_sm(ops)})") for t, r in _tg(ms.group(3))]
+                            else:
+                                stores = [(t, r, f"(decimal)({_op(t)}) - ({_sm(ops)})") for t, r in _tg(ms.group(2))]
+                    elif verb == 'MULTIPLY':
+                        mm2 = re.match(r'MULTIPLY\s+(.+?)\s+BY\s+(.+?)(?:\s+GIVING\s+(.+))?$', txt, re.IGNORECASE)
+                        if mm2:
+                            fa = _op(mm2.group(1))
+                            if mm2.group(3):
+                                stores = [(t, r, f"(decimal)({fa}) * ({_op(mm2.group(2))})") for t, r in _tg(mm2.group(3))]
+                            else:
+                                stores = [(t, r, f"(decimal)({_op(t)}) * ({fa})") for t, r in _tg(mm2.group(2))]
+                    elif verb == 'DIVIDE':
+                        md = re.match(r'DIVIDE\s+(.+?)\s+(INTO|BY)\s+(.+?)(?:\s+GIVING\s+(.+))?$', txt, re.IGNORECASE)
+                        if md and (md.group(2).upper() == 'INTO' or md.group(4)):
+                            da, dkw, db, dg = md.groups()
+                            if dkw.upper() == 'INTO' and dg:
+                                stores = [(t, r, f"(decimal)({_op(db)}) / ({_op(da)})") for t, r in _tg(dg)]
+                            elif dkw.upper() == 'INTO':
+                                stores = [(t, r, f"(decimal)({_op(t)}) / ({_op(da)})") for t, r in _tg(db)]
+                            else:
+                                stores = [(t, r, f"(decimal)({_op(da)}) / ({_op(db)})") for t, r in _tg(dg)]
+
+                ok = bool(stores)
+                if ok and size_err and len(stores) != 1:
+                    ok = False
+                for t, r, ex in (stores or []):
+                    inf, dec = _tinfo(t)
+                    if (r or size_err) and dec is None:
+                        ok = False
+                    if size_err and not inf:
+                        ok = False
+
+                if not ok:
+                    emit(f"            // TODO: {stripped}")
+                    if size_err:
+                        se_stack.append({'verb': verb, 'f': None, 'open': False, 'block': False})
+                elif not size_err:
+                    for t, r, ex in stores:
+                        inf, dec = _tinfo(t)
+                        emit("            " + store_stmt(t, f"CobolHelpers.Rnd({ex}, {dec})" if r else ex))
+                else:
+                    t, r, ex = stores[0]
+                    inf, dec = _tinfo(t)
+                    loop_counter[0] += 1
+                    k = loop_counter[0]
+                    emit("            {")
+                    emit(f"            decimal _s{k} = 0; bool _e{k} = false;")
+                    emit(f"            try {{ _s{k} = {ex}; }} catch (DivideByZeroException) {{ _e{k} = true; }}")
+                    if r:
+                        emit(f"            _s{k} = CobolHelpers.Rnd(_s{k}, {dec});")
+                    emit(f"            bool _f{k} = _e{k} || CobolHelpers.SizeErr(_s{k}, {inf[0]}, {inf[1]});")
+                    emit(f"            if (!_f{k}) " + store_stmt(t, f"_s{k}"))
+                    se_stack.append({'verb': verb, 'f': f"_f{k}", 'open': False, 'block': True})
+                collect_names(re.sub(r'^(?:MULTIPLY|DIVIDE)\b|(?<![A-Z0-9-])ROUNDED(?![A-Z0-9-])', ' ', stripped, flags=re.IGNORECASE))
+                continue
+            
             m_add = re.match(r'ADD\s+(.+?)\s+TO\s+(.+?)(?:\s+GIVING\s+(.+?))?\.?$', stripped, re.IGNORECASE)
             m_sub = re.match(r'SUBTRACT\s+(.+?)\s+FROM\s+(.+?)(?:\s+GIVING\s+(.+?))?\.?$', stripped, re.IGNORECASE)
             m_cmp = re.match(r'COMPUTE\s+([A-Z0-9-]+(?:\([^()]*\))?)\s*=\s*(.+?)\.?$', stripped, re.IGNORECASE)
@@ -2288,6 +2473,14 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         if (current.Length == 0) return joined;
         if (joined.Length >= current.Length) return joined.Substring(0, current.Length);
         return joined + current.Substring(joined.Length);
+    }
+    public static decimal Rnd(decimal v, int decDigits) => Math.Round(v, decDigits, MidpointRounding.AwayFromZero);
+    public static bool SizeErr(decimal v, int intDigits, int decDigits) {
+        decimal scale = 1;
+        for (int i = 0; i < decDigits; i++) scale *= 10;
+        decimal limit = 1;
+        for (int i = 0; i < intDigits + decDigits; i++) limit *= 10;
+        return Math.Truncate(Math.Abs(v) * scale) >= limit;
     }
     public static decimal Fit(decimal v, int intDigits, int decDigits) {
         decimal scale = 1;
