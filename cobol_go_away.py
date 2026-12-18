@@ -1847,8 +1847,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 fname, into = m_read.group(1).upper(), m_read.group(2)
                 rname = next((r for r, v in file_recs.items() if v[0] == fname), None)
                 into_cs = into.replace('-', '_') if into else None
-                assert into_cs is not None
-                if fname in files and files[fname]['ok'] and rname and (not into or into_cs.upper() in LEN_MAP):
+                if fname in files and files[fname]['ok'] and rname and (not into or (into_cs or '').upper() in LEN_MAP):
                     loop_counter[0] += 1
                     rv = f"_r{loop_counter[0]}"
                     size = file_recs[rname][1]
@@ -1888,20 +1887,32 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     emit(f"            // TODO: {stripped}")
                 continue
 
-            m_wr = re.match(r'''WRITE\s+([A-Z0-9-]+)(?:\s+FROM\s+('[^']*'|"[^"]*"|[A-Z0-9-]+))?\.?$''', stripped, re.IGNORECASE)
+            m_wr = re.match(r'''WRITE\s+([A-Z0-9-]+)(?:\s+FROM\s+('[^']*'|"[^"]*"|[A-Z0-9-]+))?(?:\s+(BEFORE|AFTER)(?:\s+ADVANCING)?\s+(PAGE|\d+(?:\s+LINES?)?))?\.?$''', stripped, re.IGNORECASE)
             if m_wr:
                 rname, src = m_wr.group(1).upper(), m_wr.group(2)
+                adv_kw, adv_what = m_wr.group(3), m_wr.group(4)
                 fname, size = file_recs.get(rname, (None, 0))
                 src_cs = None
                 if src and src[0] in "'\"":
                     src_cs = normalize_strings(src)
                 elif src and src.upper().replace('-', '_') in LEN_MAP:
                     src_cs = src.replace('-', '_')
-                if fname in files and files[fname]['ok'] and (not src or src_cs):
+                adv, adv_ok = "", True
+                if adv_kw:
+                    is_after = adv_kw.upper() == 'AFTER'
+                    if adv_what.upper() == 'PAGE':
+                        adv = f", {3 if is_after else 4}, 0"
+                    else:
+                        n_lines = int(re.match(r'\d+', adv_what).group(0))
+                        adv_ok = n_lines >= 1                  # 0 lines (overprint) is not supported
+                        adv = f", {1 if is_after else 2}, {n_lines}"
+                    adv_ok = adv_ok and fname in files and files[fname]['lines']   # ADVANCING only on LINE SEQUENTIAL files
+                if fname in files and files[fname]['ok'] and (not src or src_cs) and adv_ok:
                     rec = f"REC_{rname.replace('-', '_')}"
                     if src:
                         emit(f"            {rec}.Set(0, {size}, {src_cs});")
-                    emit("            " + file_call(fname, f"F_{fname.replace('-', '_')}.Write({rec}.Get(0, {size}))"))
+                    meth = f"WriteAdv({rec}.Get(0, {size}){adv})" if adv else f"Write({rec}.Get(0, {size}))"
+                    emit("            " + file_call(fname, f"F_{fname.replace('-', '_')}.{meth}"))
                 else:
                     emit(f"            // TODO: {stripped}")
                 continue

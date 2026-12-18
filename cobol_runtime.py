@@ -359,6 +359,7 @@ RT_FILE = r"""public sealed class CobolFile {
     System.IO.StreamWriter w;
     System.IO.StreamReader r;
     bool eof;
+    bool lineOpen;   // a record was written without its line break yet (AFTER ADVANCING)
     readonly bool lines, trim;
     public CobolFile(bool lines, bool trim) { this.lines = lines; this.trim = trim; }
     public string Open(string path, bool extend) {
@@ -386,14 +387,30 @@ RT_FILE = r"""public sealed class CobolFile {
         rec.Set(0, size, s);
         return "00";
     }
-    public string Write(string rec) {
+    public string Write(string rec) { return WriteAdv(rec, 0, 0); }
+    // mode: 0 plain, 1 AFTER n lines, 2 BEFORE n lines, 3 AFTER PAGE, 4 BEFORE PAGE
+    public string WriteAdv(string rec, int mode, int n) {
         if (w == null) return "48";
-        if (lines) w.WriteLine(trim ? rec.TrimEnd(' ') : rec);
-        else w.Write(rec);
+        if (!lines) { w.Write(rec); return "00"; }
+        string t = trim ? rec.TrimEnd(' ') : rec;
+        if (mode == 1) {
+            int nl = lineOpen ? n : n - 1;
+            for (int i = 0; i < nl; i++) w.WriteLine();
+            w.Write(t); lineOpen = true;
+            return "00";
+        }
+        if (lineOpen) w.WriteLine();
+        if (mode == 3) { w.Write('\f'); w.Write(t); lineOpen = true; return "00"; }
+        w.WriteLine(t);
+        if (mode == 2) for (int i = 1; i < n; i++) w.WriteLine();
+        if (mode == 4) w.Write('\f');
+        lineOpen = false;
         return "00";
     }
     public string Close() {
         if (w == null && r == null) return "42";
+        if (w != null && lineOpen) w.WriteLine();
+        lineOpen = false;
         w?.Dispose(); r?.Dispose(); w = null; r = null;
         return "00";
     }
