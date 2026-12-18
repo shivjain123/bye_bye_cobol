@@ -1,0 +1,10 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+00042 NUMERIC
+ABCDE NOT NUMERIC
+12 45 NOT NUMERIC
+SIGNED OK
+SIGNED BAD
+PACKED OK
+PACKED BAD

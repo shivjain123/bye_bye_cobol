@@ -250,10 +250,19 @@ def rewrite_subscripts(text):
 
 def rewrite_class_conditions(cond):
     # NOT must be handled first, and "IS" is optional (COBOL allows X NOT NUMERIC and X IS NOT NUMERIC)
+    def _num(m, neg):
+        nm = m.group(1)
+        info = NUMBUF_MAP.get(nm.upper())
+        if info:                                    # buffer-backed number: test its raw bytes
+            rec, off, sz, dec, sg, kind, ct = info
+            t = f'REC_{rec}.IsNum({off}, {sz}, {"true" if sg else "false"}, "{kind}")'
+        else:                                       # text field (or not buffer-backed): old digit test
+            t = f'CobolHelpers.IsNumeric((object){nm})'
+        return ('!' if neg else '') + t
     cond = re.sub(r'\b([A-Z][A-Z0-9_-]*)\s+(?:IS\s+)?NOT\s+NUMERIC\b',
-                  r'!CobolHelpers.IsNumeric((object)\1)', cond, flags=re.IGNORECASE)
+                  lambda m: _num(m, True), cond, flags=re.IGNORECASE)
     cond = re.sub(r'\b([A-Z][A-Z0-9_-]*)\s+(?:IS\s+)?NUMERIC\b',
-                  r'CobolHelpers.IsNumeric((object)\1)', cond, flags=re.IGNORECASE)
+                  lambda m: _num(m, False), cond, flags=re.IGNORECASE)
     return cond
 
 def pic_bytes(pic, usage):
@@ -2037,6 +2046,26 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
             if (neg) u = unchecked(0UL - u);
             for (int i = 0; i < len; i++) Buf[off + len - 1 - i] = (char)((u >> (8 * i)) & 0xFF);
         }
+    }
+    public bool IsNum(int off, int len, bool isSigned, string kind) {
+        if (kind == "D") {
+            for (int i = 0; i < len; i++) {
+                char c = Buf[off + i];
+                if (c >= '0' && c <= '9') continue;
+                if (isSigned && i == len - 1 && "{ABCDEFGHI}JKLMNOPQR".IndexOf(c) >= 0) continue;
+                return false;
+            }
+            return true;
+        }
+        if (kind == "P") {
+            for (int i = 0; i < len; i++) {
+                int b = Buf[off + i] & 0xFF, hi = b >> 4, lo = b & 0x0F;
+                if (hi > 9) return false;
+                if (i < len - 1 ? lo > 9 : lo < 0x0A) return false;
+            }
+            return true;
+        }
+        return true;
     }
     public void Set(int off, int len, string s) {
         s = s ?? "";

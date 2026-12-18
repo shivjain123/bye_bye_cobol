@@ -1,5 +1,4 @@
 --- 0 statement(s) not translated (search Hello.cs for TODO) ---
-WARNING: text VALUE on WS-EOF is not in the record buffer yet: it may be blank in a written record
 EXIT CODE: 0
 ----- output -----
 LAST STATUS 10
