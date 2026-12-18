@@ -936,7 +936,7 @@ def build_file_map(code, fields):
                 if any(v[0] == cur for v in recs.values()):
                     COPY_WARNINGS.append(f"FD {cur} has several 01 records: they should share memory, but don't yet")
                 recs[r.group(1)] = (cur, sizes.get(r.group(1), 0))
-    mode = None                      # files opened for reading are not supported yet
+    mode = None                   # walk the OPEN statements: only I/O files are still unsupported
     for t in re.findall(r'[A-Z0-9-]+', masked.upper()):
         if t == 'OPEN':
             mode = '?'
@@ -1082,7 +1082,6 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     se_stack = []
     loop_counter = [0]     # numbers generated for-loops so nested ones get distinct names
     pending_period = False   # the previous statement ended with a period: it must close every open IF/loop/EVALUATE
-    occurs_depth = 0    # nesting depth
 
     RESERVED_STATEMENTS = {
         "EXIT", "CONTINUE", "GOBACK", "STOP",
@@ -1503,7 +1502,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                                 stores = [(t, r, f"(decimal)({_op(da)}) / ({_op(db)})") for t, r in _tg(dg)]
 
                 ok = bool(stores)
-                if ok and size_err and len(stores) != 1:
+                if ok and size_err and len(stores) != 1: # type: ignore
                     ok = False
                 for t, r, ex in (stores or []):
                     inf, dec = _tinfo(t)
@@ -1517,11 +1516,11 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     if size_err:
                         se_stack.append({'verb': verb, 'f': None, 'open': False, 'block': False})
                 elif not size_err:
-                    for t, r, ex in stores:
+                    for t, r, ex in stores: # type: ignore
                         inf, dec = _tinfo(t)
                         emit("            " + store_stmt(t, f"CobolHelpers.Rnd({ex}, {dec})" if r else ex))
                 else:
-                    t, r, ex = stores[0]
+                    t, r, ex = stores[0] # type: ignore
                     inf, dec = _tinfo(t)
                     loop_counter[0] += 1
                     k = loop_counter[0]
@@ -1530,7 +1529,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     emit(f"            try {{ _s{k} = {ex}; }} catch (DivideByZeroException) {{ _e{k} = true; }}")
                     if r:
                         emit(f"            _s{k} = CobolHelpers.Rnd(_s{k}, {dec});")
-                    emit(f"            bool _f{k} = _e{k} || CobolHelpers.SizeErr(_s{k}, {inf[0]}, {inf[1]});")
+                    emit(f"            bool _f{k} = _e{k} || CobolHelpers.SizeErr(_s{k}, {inf[0]}, {inf[1]});") # type: ignore
                     emit(f"            if (!_f{k}) " + store_stmt(t, f"_s{k}"))
                     se_stack.append({'verb': verb, 'f': f"_f{k}", 'open': False, 'block': True})
                 collect_names(re.sub(r'^(?:MULTIPLY|DIVIDE)\b|(?<![A-Z0-9-])ROUNDED(?![A-Z0-9-])', ' ', stripped, flags=re.IGNORECASE))
@@ -1574,17 +1573,6 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                             for t in targets:
                                 emit("            " + store_stmt(t, f"(decimal)({_o(t)}) - ({_sum(ops)})"))
                 collect_names(stripped)
-                continue
-
-            m = re.match(r'COMPUTE\s+([A-Z0-9-]+)\s*=\s*(.+)', stripped, re.IGNORECASE)
-            if m:
-                target, expression = m.groups()
-                cs_target = clean_var(target)
-                expr = hyphens_to_underscores(expression.rstrip('.'))
-                expr = rewrite_subscripts(expr)
-                expr = add_decimal_suffix(expr)
-                collect_names(stripped)
-                emit(f"            {cs_target} = {expr};")
                 continue
 
             mv_lits = []
@@ -1665,38 +1653,6 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                         emit(f"            {tgt} = {cast}{fit_expr(val_norm, info)};")
                     else:
                         emit(f"            {tgt} = {val_norm};")
-                continue
-
-            # 🆕 ADD ... TO ... [GIVING ...] — apply figurative to target too
-            m = re.match(r'ADD\s+(.+?)\s+TO\s+(.+?)(?:\s+GIVING\s+([A-Z0-9-]+))?\.?$',
-                         stripped, re.IGNORECASE)
-            if m:
-                amount, target, giving = m.groups()
-                amount = amount.strip()
-                if not re.fullmatch(r'-?\d+(\.\d+)?', amount):
-                    amount = clean_var(amount)
-                    amount = replace_figurative_constants(amount)
-                tgt = clean_var(target)
-                tgt = replace_figurative_constants(tgt)   # 🆕 ZERO -> 0
-                if giving:
-                    g = clean_var(giving)
-                    emit(f"            {g} = {tgt} + {amount};")
-                else:
-                    emit(f"            {tgt} += {amount};")
-                collect_names(stripped)
-                continue
-
-            m = re.match(r'SUBTRACT\s+(.+?)\s+FROM\s+(.+?)\.?$', stripped, re.IGNORECASE)
-            if m:
-                amount, target = m.groups()
-                amount = amount.strip()
-                if not re.fullmatch(r'-?\d+(\.\d+)?', amount):
-                    amount = clean_var(amount)
-                    amount = replace_figurative_constants(amount)
-                tgt = clean_var(target)
-                tgt = replace_figurative_constants(tgt)
-                emit(f"            {tgt} -= {amount};")
-                collect_names(stripped)
                 continue
 
             # --- MULTIPLY / DIVIDE (these were silently dropped before) ---
@@ -2062,7 +2018,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     csharp_code += "#pragma warning disable CS0162, IL2026, IL3050, CS0252\n"
     csharp_code += "using System;\n\n"
     csharp_code += "public class CobolProgram {\n"
-    layout = compute_layout(cobol_code)
+    layout = layout_fields
     csharp_code += format_layout(layout)
     csharp_code += emit_record_buffers(layout)
     csharp_code += "    // --- Variables ---\n"
