@@ -1,0 +1,8 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+S [........ABCDXXXXX.......]
+U [ONE     TWO     THREE   ]
+F [THREE]
+R [O*E     ABC     THREE   ]
+CNT 0002

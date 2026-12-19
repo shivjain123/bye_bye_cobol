@@ -1767,7 +1767,9 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
 
             # --- STRING items DELIMITED BY ... INTO target ---
             m_str = re.match(r'STRING\s+(.+?)\s+INTO\s+(\S+?)\.?$', stripped, re.IGNORECASE)
-            if m_str and not re.search(r'POINTER|OVERFLOW', stripped, re.IGNORECASE):
+            if (m_str and ':' not in m_str.group(2)
+                    and re.sub(r'\(.*$', '', hyphens_to_underscores(m_str.group(2))).upper() not in OCCNUM_MAP
+                    and not re.search(r'POINTER|OVERFLOW', stripped, re.IGNORECASE)):
                 body_txt, target = m_str.groups()
                 toks = re.findall(r"'[^']*'|\"[^\"]*\"|\S+", body_txt)
                 pieces, pending, k, ok = [], [], 0, True
@@ -1793,7 +1795,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 if pending or not pieces:
                     ok = False
                 if ok:
-                    tgt = hyphens_to_underscores(target)
+                    tgt = rewrite_subscripts(hyphens_to_underscores(target))
                     emit(f"            {tgt} = CobolHelpers.StringInto({tgt}, new string[] {{ {', '.join(pieces)} }});")
                 else:
                     emit(f"            // TODO: {stripped}")
@@ -1801,11 +1803,13 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
 
             # --- INSPECT target TALLYING | REPLACING | CONVERTING ---
             m_insp = re.match(r'INSPECT\s+(\S+)\s+(TALLYING|REPLACING|CONVERTING)\s+(.+?)\.?$', stripped, re.IGNORECASE)
-            if (m_insp and not re.search(r'\bBEFORE\b|\bAFTER\b', stripped, re.IGNORECASE)
+            if (m_insp and ':' not in m_insp.group(1)
+                    and re.sub(r'\(.*$', '', hyphens_to_underscores(m_insp.group(1))).upper() not in OCCNUM_MAP
+                    and not re.search(r'\bBEFORE\b|\bAFTER\b', stripped, re.IGNORECASE)
                     and len(re.findall(r'\b(?:TALLYING|REPLACING|CONVERTING)\b', stripped, re.IGNORECASE)) == 1):
                 insp_tgt, insp_kind, insp_rest = m_insp.groups()
                 insp_kind = insp_kind.upper()
-                tgt = hyphens_to_underscores(insp_tgt)
+                tgt = rewrite_subscripts(hyphens_to_underscores(insp_tgt))
 
                 def _lit(tok):
                     u = tok.upper()
@@ -1852,7 +1856,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                             break
                     ok = ok and bool(rules) and bool(counter)
                     if ok:
-                        emit("            " + store_stmt(counter, f"(decimal)({counter}) + CobolHelpers.InspectTally({tgt}, new string[] {{ {', '.join(rules)} }})"))
+                        emit("            " + store_stmt(counter, f"(decimal)({rewrite_subscripts(counter)}) + CobolHelpers.InspectTally({tgt}, new string[] {{ {', '.join(rules)} }})"))
                 if not ok:
                     emit(f"            // TODO: {stripped}")
                 continue
@@ -1862,7 +1866,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
             if m_uns and not re.search(r'\b(COUNT|DELIMITER|TALLYING|POINTER|OVERFLOW)\b', stripped, re.IGNORECASE):
                 u_src, u_delim, u_into = m_uns.groups()
                 receivers = u_into.replace(',', ' ').split()
-                if any(TYPE_MAP.get(hyphens_to_underscores(r).upper()) for r in receivers):
+                if any(TYPE_MAP.get(re.sub(r'\(.*$', '', hyphens_to_underscores(r)).upper()) or ':' in r or r.count('(') != r.count(')') for r in receivers):
                     emit(f"            // TODO: {stripped}")          # numeric receivers: not handled yet
                     continue
                 d_exprs, d_alls = [], []
@@ -1878,7 +1882,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 emit("            {")
                 emit(f"            var {uv} = CobolHelpers.Unstring({build_display_expr(u_src)}, new string[] {{ {', '.join(d_exprs)} }}, new bool[] {{ {', '.join(d_alls)} }}, {len(receivers)});")
                 for idx, rname in enumerate(receivers):
-                    emit(f"            if ({uv}.Length > {idx}) {hyphens_to_underscores(rname)} = {uv}[{idx}];")
+                    emit(f"            if ({uv}.Length > {idx}) {rewrite_subscripts(hyphens_to_underscores(rname))} = {uv}[{idx}];")
                 emit("            }")
                 continue
 

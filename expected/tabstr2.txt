@@ -1,0 +1,7 @@
+--- 3 statement(s) not translated (search Hello.cs for TODO) ---
+// TODO (not translated): STRING 'A' DELIMITED BY SIZE INTO WS-N(1)
+// TODO: UNSTRING WS-SRC DELIMITED BY ',' INTO WS-N(1) WS-N(2)
+// TODO (not translated): INSPECT WS-N(1) REPLACING ALL '1' BY '2'
+EXIT CODE: 0
+----- output -----
+DONE
