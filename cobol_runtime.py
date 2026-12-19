@@ -420,3 +420,31 @@ RT_FILE = r"""public sealed class CobolFile {
 }
 """
 
+RT_NUMARRAY = r"""public sealed class NumArray {
+    readonly CobolRecord rec;
+    readonly int off, stride, count, len, dec;
+    readonly bool sg;
+    readonly string kind;
+    public NumArray(CobolRecord rec, int off, int stride, int count, int len, int dec, bool sg, string kind) {
+        this.rec = rec; this.off = off; this.stride = stride; this.count = count;
+        this.len = len; this.dec = dec; this.sg = sg; this.kind = kind;
+    }
+    public int Length => count;
+    int At(int i) {
+        if (i < 0 || i >= count) {
+            Console.Error.WriteLine("Subscript out of range: " + (i + 1) + " (table has " + count + ")");
+            Environment.Exit(1);
+        }
+        return off + i * stride;
+    }
+    public decimal this[int i] {
+        get { return rec.GetNum(At(i), len, dec, sg, kind); }
+        set { rec.SetNum(At(i), len, dec, sg, kind, value); }
+    }
+    public void Clear() { Fill(0M); }
+    public void Fill(decimal v) {
+        for (int i = 0; i < count; i++) rec.SetNum(off + i * stride, len, dec, sg, kind, v);
+    }
+}
+
+"""

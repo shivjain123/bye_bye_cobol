@@ -1,0 +1,16 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+INIT [000000000]
+AMT [005042001]
+TOTAL 00047
+[001   ]
+ELEM 1 OK
+ELEM 2 BAD
+ELEM 3 OK
+ITEMS [1250N9900C]
+P1 125 P2 990
+Q1 -05 Q2 +03
+QTY1 OK
+PK +123 -045
+RATES 0707
