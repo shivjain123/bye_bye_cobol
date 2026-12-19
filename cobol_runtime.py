@@ -448,3 +448,29 @@ RT_NUMARRAY = r"""public sealed class NumArray {
 }
 
 """
+
+RT_TEXTARRAY = r"""public sealed class TextArray {
+    readonly CobolRecord rec;
+    readonly int off, stride, count, len;
+    public TextArray(CobolRecord rec, int off, int stride, int count, int len) {
+        this.rec = rec; this.off = off; this.stride = stride; this.count = count; this.len = len;
+    }
+    public int Length => count;
+    int At(int i) {
+        if (i < 0 || i >= count) {
+            Console.Error.WriteLine("Subscript out of range: " + (i + 1) + " (table has " + count + ")");
+            Environment.Exit(1);
+        }
+        return off + i * stride;
+    }
+    public string this[int i] {
+        get { return rec.Get(At(i), len); }
+        set { rec.Set(At(i), len, value); }
+    }
+    public void Clear() { Fill(" "); }
+    public void Fill(string v) {
+        for (int i = 0; i < count; i++) rec.Set(off + i * stride, len, v);
+    }
+}
+
+"""

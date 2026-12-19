@@ -1,6 +1,6 @@
 #cobol_go_away.py
 import re, os
-from cobol_runtime import RT_GOTO, RT_RECORD, RT_HELPERS, RT_NUMARRAY, RT_FILE as CSHARP_FILE_CLASS
+from cobol_runtime import RT_GOTO, RT_RECORD, RT_HELPERS, RT_NUMARRAY, RT_TEXTARRAY, RT_FILE as CSHARP_FILE_CLASS
 
 PIC_CHARS = r"[A-Z0-9()$,+\-*/]+(?:\.[A-Z0-9()$,+\-*/]+)*"   # a PICTURE string; a period only counts when picture characters follow it
 
@@ -98,6 +98,19 @@ def pad_text_compares(cond):
                   lambda m: f'{m.group(1)} {m.group(2)} "{_pad(m.group(1), m.group(3))}"', cond)
     cond = re.sub(r'"([^"]*)"\s*(==|!=)\s*([A-Za-z][A-Za-z0-9_]*)\b',
                   lambda m: f'"{_pad(m.group(3), m.group(1))}" {m.group(2)} {m.group(3)}', cond)
+    idx = r'\[(?:[^\[\]]|\[[^\[\]]*\])*\]'
+    def _padel(name, lit):
+        occ = TEXTOCC_MAP.get(name.upper())
+        n = occ[4] if occ else None
+        if lit in (r'\0', r'\u00FF'):
+            return lit * n if n else lit
+        if n and len(lit) < n:
+            return lit.ljust(n)
+        return lit
+    cond = re.sub(r'\b([A-Za-z][A-Za-z0-9_]*)(' + idx + r')\s*(==|!=)\s*"([^"]*)"',
+                  lambda m: f'{m.group(1)}{m.group(2)} {m.group(3)} "{_padel(m.group(1), m.group(4))}"', cond)
+    cond = re.sub(r'"([^"]*)"\s*(==|!=)\s*\b([A-Za-z][A-Za-z0-9_]*)(' + idx + r')',
+                  lambda m: f'"{_padel(m.group(3), m.group(1))}" {m.group(2)} {m.group(3)}{m.group(4)}', cond)
     return rewrite_text_order(cond)
 
 def normalize_strings(text):
@@ -261,6 +274,8 @@ def rewrite_class_conditions(cond):
         nm, idx, neg = m.group(1), m.group(2), bool(m.group(3))
         if idx is not None:                         # NAME(i) IS NUMERIC: one element of a numeric table
             occ = OCCNUM_MAP.get(nm.upper())
+            if not occ and nm.upper() in TEXTOCC_MAP and ':' not in idx:
+                return ('!' if neg else '') + f'CobolHelpers.IsNumeric((object){nm}({idx.strip()}))'
             if not occ or ':' in idx:
                 return m.group(0)
             rec, off, stride, cnt, ln, dec, sg, kind = occ[:8]
@@ -518,7 +533,7 @@ def build_init_map(fields):
             nm = m['name'].replace('-', '_')
             is_text = 'X' in m['pic'].upper() or 'A' in m['pic'].upper()
             if m['in_occurs']:
-                stmts.append(f"{nm}.Clear();" if nm.upper() in OCCNUM_MAP else f"Array.Clear({nm}, 0, {nm}.Length);")
+                stmts.append(f"{nm}.Clear();" if (nm.upper() in OCCNUM_MAP or nm.upper() in TEXTOCC_MAP) else f"Array.Clear({nm}, 0, {nm}.Length);")
             elif is_edited_pic(m['pic']):          # numeric-edited: INITIALIZE gives the edited zero
                 ep = expand_pic(m['pic'])
                 stmts.append(f'{nm} = CobolHelpers.Edit(0M, "{ep}");')
@@ -640,6 +655,7 @@ def expand_copybooks(code, src_dir=None, depth=0):
 PACKED_USAGES = ("COMP-3", "COMPUTATIONAL-3", "PACKED-DECIMAL")
 BINARY_USAGES = ("COMP", "COMP-4", "COMP-5", "COMPUTATIONAL", "BINARY")
 OCCNUM_MAP = {}   # numeric table elements (one OCCURS level): name -> (record, offset, stride, count, bytes, decimals, signed, kind, int digits, dec digits)
+TEXTOCC_MAP = {}   # text table elements (one OCCURS level): name -> (record, offset of element 1, bytes between elements, count, element length)
 NUMBUF_MAP = {}   # COMP / COMP-3 field name -> (record, offset, bytes, decimals, signed, kind, C# type)
 
 def build_numbuf_map(fields):
@@ -689,6 +705,24 @@ def build_occnum_map(fields):
         o = chain[0]
         out[f['name'].replace('-', '_').upper()] = (f['root'].replace('-', '_'), f['offset'], o['one'], o['occurs'],
                                                       f['one'], right.count('9'), 'S' in p, kind, left.count('9'), right.count('9'))
+    return out
+
+def build_textocc_map(fields):
+    # Text fields inside ONE level of OCCURS: they live in the record buffer like every other field.
+    out = {}
+    stack = []
+    for f in fields:
+        while stack and stack[-1]['level'] >= f['level']:
+            stack.pop()
+        chain = [g for g in stack if g['occurs'] > 1] + ([f] if f['occurs'] > 1 else [])
+        if f['pic'] is None:
+            stack.append(f)
+            continue
+        p = expand_pic(f['pic'])
+        if f['name'] == 'FILLER' or not f['in_occurs'] or len(chain) != 1 or ('X' not in p and 'A' not in p):
+            continue
+        o = chain[0]
+        out[f['name'].replace('-', '_').upper()] = (f['root'].replace('-', '_'), f['offset'], o['one'], o['occurs'], f['one'])
     return out
 
 def convert_hex_literals(code):
@@ -834,12 +868,12 @@ def text_value_inits(fields):
             if f['name'] == 'FILLER':
                 COPY_WARNINGS.append(f"numeric VALUE {v} on a FILLER is not set yet")
             continue
-        if pic is None or f['in_occurs']:
+        if pic is None or (f['in_occurs'] and f['name'].replace('-', '_').upper() not in TEXTOCC_MAP):
             COPY_WARNINGS.append(f"VALUE {v} on {f['name']} (group or OCCURS) is not in the buffer yet")
             continue
         all_m = re.match(r'ALL\s+', v, re.IGNORECASE)
         body = v[all_m.end():] if all_m else v
-        n = f['size']
+        n = f['one'] if f['name'].replace('-', '_').upper() in TEXTOCC_MAP else f['size']
         ch = FIGURATIVE.get(body.upper())
         if ch:
             expr = f"new string({ch}, {n})"
@@ -851,7 +885,10 @@ def text_value_inits(fields):
         else:
             COPY_WARNINGS.append(f"VALUE {v} on {f['name']} is not understood, left blank")
             continue
-        out.append(f"REC_{f['root'].replace('-', '_')}.Set({f['offset']}, {n}, {expr});")
+        if f['name'].replace('-', '_').upper() in TEXTOCC_MAP:
+            out.append(f"{f['name'].replace('-', '_')}.Fill({expr});")
+        else:
+            out.append(f"REC_{f['root'].replace('-', '_')}.Set({f['offset']}, {n}, {expr});")
     return out
 
 SE_VERBS = ('ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE', 'COMPUTE')
@@ -989,7 +1026,7 @@ def build_file_map(code, fields):
 
 
 def translate_cobol_to_csharp(cobol_code, src_dir=None):
-    global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP, OCCNUM_MAP
+    global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP, OCCNUM_MAP, TEXTOCC_MAP
     cobol_code = expand_copybooks(cobol_code, src_dir)
     cobol_code = convert_hex_literals(cobol_code)
     lines = cobol_code.split('\n')
@@ -1037,6 +1074,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     layout_fields = compute_layout(cobol_code)
     prop_map = PROP_MAP = build_prop_map(layout_fields)
     OCCNUM_MAP = build_occnum_map(layout_fields)
+    TEXTOCC_MAP = build_textocc_map(layout_fields)
     INIT_MAP = build_init_map(layout_fields)
     NUM_MAP = build_num_map(layout_fields)
     LEN_MAP = build_len_map(layout_fields)
@@ -1217,6 +1255,9 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                             else:
                                 init_stmts.append(f"{cs_name}.Clear();")
                                 init_stmts.append(f"// TODO: VALUE {vv} for {cs_name}")
+                        elif cs_name.upper() in TEXTOCC_MAP:         # text table element: real bytes inside the record buffer
+                            t_rec, t_off, t_str, t_cnt, t_len = TEXTOCC_MAP[cs_name.upper()]
+                            csharp_vars.append(f'        public static TextArray {cs_name} = new TextArray(REC_{t_rec}, {t_off}, {t_str}, {t_cnt}, {t_len});')
                         elif occurs_groups:   # inside an OCCURS item -> array
                             n = list(occurs_groups.values())[-1][1]
                             csharp_vars.append(f"        public static {cs_type}[] {cs_name} = new {cs_type}[{n}];")
@@ -1591,7 +1632,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 src_base = re.sub(r'\(.*$', '', hyphens_to_underscores(val)).upper()
                 src_slice = bool(re.search(r'\(\s*[^()]*:[^()]*\)\s*$', val))      # NAME(start:len)
                 src_num = (OCCNUM_MAP[src_base][8:10] if ':' not in val and src_base in OCCNUM_MAP else None) if '(' in val else NUM_MAP.get(src_base)           # a plain numeric DISPLAY field
-                src_text = src_slice or (src_base in LEN_MAP and '(' not in val)  # a text field, group or slice
+                src_text = src_slice or (src_base in LEN_MAP and '(' not in val) or (src_base in TEXTOCC_MAP and '(' in val and ':' not in val)  # a text field, group or slice
                 if re.fullmatch(r'FUNCTION\s+CURRENT-DATE', val, re.IGNORECASE):
                     val_norm = "CobolHelpers.CurrentDate()"
                 elif re.fullmatch(r'DFHRESP\s*\(\s*[A-Za-z0-9-]+\s*\)', val, re.IGNORECASE):
@@ -1627,6 +1668,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                         continue
                     tgt = rewrite_subscripts(tgt)
                     if not tgt:
+                        continue
+                    tb = re.sub(r'\[.*$', '', tgt).upper()
+                    if fig_ch and '[' in tgt and tb in TEXTOCC_MAP:     # MOVE SPACES / ZEROS ... TO a text table element
+                        emit(f"            {tgt} = new string({fig_ch}, {TEXTOCC_MAP[tb][4]});")
                         continue
                     ed_pic = EDIT_MAP.get(tgt.upper())
                     if ed_pic:                                  # numeric-edited target: format the number through the picture
@@ -2132,6 +2177,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     csharp_code += RT_RECORD
     if OCCNUM_MAP:
         csharp_code += RT_NUMARRAY
+    if TEXTOCC_MAP:
+        csharp_code += RT_TEXTARRAY
     csharp_code += RT_HELPERS
     if files:
         csharp_code += CSHARP_FILE_CLASS

@@ -1,0 +1,18 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+START [               ]
+NAMES [ANN  BOB  CY   ]
+OUT [BOB     ]
+DIFF
+1[ANN  ]
+2[BOB  ]
+FOUND BOB AT 2
+3[CY   ]
+NAMES [ANN       CY   ]
+ROWS [1207CD42]
+CODE1 NUM
+CODE2 NOT
+ST NNN
+ST NYN
+ST [   ]
