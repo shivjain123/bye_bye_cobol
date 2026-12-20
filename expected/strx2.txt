@@ -1,0 +1,6 @@
+--- 2 statement(s) not translated (search Hello.cs for TODO) ---
+// TODO: STRING 'A' DELIMITED BY SIZE INTO WS-OUT WITH POINTER NOPE
+// TODO: UNSTRING WS-SRC DELIMITED BY ',' INTO WS-A DELIMITER IN WS-D
+EXIT CODE: 0
+----- output -----
+DONE

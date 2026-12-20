@@ -317,6 +317,67 @@ RT_HELPERS = r"""public static class CobolHelpers {
         int k = s.IndexOf(d, StringComparison.Ordinal);
         return k < 0 ? s : s.Substring(0, k);
     }
+    public static (string text, int ptr, bool over) StringIntoP(string current, string[] parts, int ptr) {
+        string joined = string.Concat(parts);
+        current = current ?? "";
+        int len = current.Length;
+        if (len == 0) {
+            if (ptr < 1) return (current, ptr, true);
+            return (new string(' ', ptr - 1) + joined, ptr + joined.Length, false);
+        }
+        if (ptr < 1 || ptr > len + 1) return (current, ptr, true);
+        int room = len - (ptr - 1);
+        bool over = joined.Length > room;
+        string put = over ? joined.Substring(0, room) : joined;
+        string res = current.Substring(0, ptr - 1) + put + current.Substring(ptr - 1 + put.Length);
+        return (res, ptr + put.Length, over);
+    }
+    public sealed class UnstringResult {
+        public string[] data, delim;
+        public int[] count;
+        public int ptr, used;
+        public bool over;
+    }
+    public static UnstringResult UnstringX(string src, string[] delims, bool[] alls, int receivers, int ptr) {
+        src = src ?? "";
+        var r = new UnstringResult();
+        r.data = new string[receivers];
+        r.delim = new string[receivers];
+        r.count = new int[receivers];
+        r.ptr = ptr;
+        if (ptr < 1 || ptr > src.Length) { r.over = true; return r; }
+        int pos = ptr - 1;
+        while (r.used < receivers && pos < src.Length) {
+            int best = -1, bi = -1;
+            for (int q = 0; q < delims.Length; q++) {
+                if (string.IsNullOrEmpty(delims[q])) continue;
+                int k = src.IndexOf(delims[q], pos, StringComparison.Ordinal);
+                if (k >= 0 && (best < 0 || k < best)) { best = k; bi = q; }
+            }
+            int i = r.used;
+            if (best < 0) {
+                r.data[i] = src.Substring(pos);
+                r.count[i] = r.data[i].Length;
+                r.delim[i] = "";
+                pos = src.Length;
+                r.used++;
+                break;
+            }
+            r.data[i] = src.Substring(pos, best - pos);
+            r.count[i] = r.data[i].Length;
+            r.delim[i] = delims[bi];
+            pos = best + delims[bi].Length;
+            if (alls[bi]) {
+                while (pos + delims[bi].Length <= src.Length &&
+                       string.CompareOrdinal(src, pos, delims[bi], 0, delims[bi].Length) == 0)
+                    pos += delims[bi].Length;
+            }
+            r.used++;
+        }
+        r.over = pos < src.Length;
+        r.ptr = pos + 1;
+        return r;
+    }
     public static string StringInto(string current, string[] parts) {
         string joined = string.Concat(parts);
         current = current ?? "";

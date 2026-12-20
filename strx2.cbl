@@ -1,0 +1,21 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. STRX2.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-OUT PIC X(10).
+       01 WS-SRC PIC X(10) VALUE 'A,B'.
+       01 WS-A PIC X(3).
+       01 WS-D PIC X(3).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           STRING 'A' DELIMITED BY SIZE INTO WS-OUT WITH POINTER NOPE
+               ON OVERFLOW
+                   DISPLAY 'DEAD STRING'
+           END-STRING
+           UNSTRING WS-SRC DELIMITED BY ','
+               INTO WS-A DELIMITER IN WS-D
+               ON OVERFLOW
+                   DISPLAY 'DEAD UNSTRING'
+           END-UNSTRING
+           DISPLAY 'DONE'
+           STOP RUN.

@@ -962,10 +962,10 @@ def text_value_inits(fields):
             out.append(f"REC_{f['root'].replace('-', '_')}.Set({f['offset']}, {n}, {expr});")
     return out
 
-SE_VERBS = ('ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE', 'COMPUTE')
-SE_HEAD = re.compile(r'(?:NOT\s+)?(?:ON\s+)?SIZE\s+ERROR(?![\w-])', re.IGNORECASE)
-SE_SPLIT = re.compile(r'(?<![\w-])((?:NOT\s+)?(?:ON\s+)?SIZE\s+ERROR|END-(?:ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE))(?![\w-])', re.IGNORECASE)
-SE_END = re.compile(r'END-(?:ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE)\.?', re.IGNORECASE)
+SE_VERBS = ('ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE', 'COMPUTE', 'STRING', 'UNSTRING')
+SE_HEAD = re.compile(r'(?:NOT\s+)?(?:ON\s+)?(?:SIZE\s+ERROR|OVERFLOW)(?![\w-])', re.IGNORECASE)
+SE_SPLIT = re.compile(r'(?<![\w-])((?:NOT\s+)?(?:ON\s+)?(?:SIZE\s+ERROR|OVERFLOW)|END-(?:ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE|STRING|UNSTRING))(?![\w-])', re.IGNORECASE)
+SE_END = re.compile(r'END-(?:ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE|STRING|UNSTRING)\.?', re.IGNORECASE)
 
 def mark_size_errors(lines):
     """Arithmetic with an ON SIZE ERROR clause: tag the verb line with @SE and put every clause on its own line."""
@@ -1237,7 +1237,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         if upper.startswith("RECORDING MODE"): continue
         if upper.startswith("RECORD IS"): continue
         if upper.startswith("FROM ") and "DEPENDING" not in upper: continue
-        if upper.startswith("ON ") and not upper.startswith("ON SIZE"): continue
+        if upper.startswith("ON ") and not upper.startswith("ON SIZE") and not upper.startswith("ON OVERFLOW"): continue
         if upper.startswith("ORGANIZATION"): continue
         if upper.startswith("ACCESS MODE"): continue
         if upper.startswith("RECORD KEY"): continue
@@ -1595,7 +1595,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 continue
 
             # --- ROUNDED / ON SIZE ERROR on ADD, SUBTRACT, MULTIPLY, DIVIDE, COMPUTE ---
-            m_endar = re.match(r'END-(ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE)\.?$', stripped, re.IGNORECASE)
+            m_endar = re.match(r'END-(ADD|SUBTRACT|MULTIPLY|DIVIDE|COMPUTE|STRING|UNSTRING)\.?$', stripped, re.IGNORECASE)
             if m_endar and se_stack and se_stack[-1]['verb'] == m_endar.group(1).upper():
                 se = se_stack.pop()
                 if se['open']:
@@ -1604,7 +1604,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     emit("            }")
                 continue
 
-            m_se = re.match(r'(NOT\s+)?(?:ON\s+)?SIZE\s+ERROR\.?$', stripped, re.IGNORECASE)
+            m_se = re.match(r'(NOT\s+)?(?:ON\s+)?(?:SIZE\s+ERROR|OVERFLOW)\.?$', stripped, re.IGNORECASE)
             if m_se:
                 if not se_stack:
                     emit(f"            // TODO (SIZE ERROR clause without its statement): {stripped}")
@@ -1944,39 +1944,62 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 continue
 
             # --- STRING items DELIMITED BY ... INTO target ---
-            m_str = re.match(r'STRING\s+(.+?)\s+INTO\s+(\S+?)\.?$', stripped, re.IGNORECASE)
-            if (m_str and ':' not in m_str.group(2)
-                    and re.sub(r'\(.*$', '', hyphens_to_underscores(m_str.group(2))).upper() not in OCCNUM_MAP
-                    and not re.search(r'POINTER|OVERFLOW', stripped, re.IGNORECASE)):
-                body_txt, target = m_str.groups()
-                toks = re.findall(r"'[^']*'|\"[^\"]*\"|\S+", body_txt)
-                pieces, pending, k, ok = [], [], 0, True
-                while k < len(toks):
-                    t = toks[k]
-                    if t.upper() == 'DELIMITED':
-                        k += 1
-                        if k < len(toks) and toks[k].upper() == 'BY':
+            if re.match(r'STRING\s', stripped, re.IGNORECASE):
+                m_str = re.match(r'STRING\s+(.+?)\s+INTO\s+(\S+?)(?:\s+(?:WITH\s+)?POINTER\s+(\S+?))?(?:\s+END-STRING)?\.?$',
+                                 stripped, re.IGNORECASE)
+                ok, hard, str_ptr, pieces = bool(m_str), not m_str, None, []
+                if m_str:
+                    body_txt, target, str_ptr = m_str.groups()
+                    if ':' in target or re.sub(r'\(.*$', '', hyphens_to_underscores(target)).upper() in OCCNUM_MAP:
+                        ok, hard = False, True                  # slice or numeric-table target: not supported
+                if ok:
+                    toks = re.findall(r"'[^']*'|\"[^\"]*\"|\S+", body_txt)
+                    pending, k = [], 0
+                    while k < len(toks):
+                        t = toks[k]
+                        if t.upper() == 'DELIMITED':
                             k += 1
-                        d = toks[k] if k < len(toks) else ''
-                        if d.upper() == 'SIZE':
-                            dexpr = 'null'
-                        elif d.upper() in ('SPACE', 'SPACES'):
-                            dexpr = '" "'
+                            if k < len(toks) and toks[k].upper() == 'BY':
+                                k += 1
+                            d = toks[k] if k < len(toks) else ''
+                            if d.upper() == 'SIZE':
+                                dexpr = 'null'
+                            elif d.upper() in ('SPACE', 'SPACES'):
+                                dexpr = '" "'
+                            else:
+                                dexpr = build_display_expr(d)
+                            for it in pending:
+                                pieces.append(f"CobolHelpers.Delim({build_display_expr(it)}, {dexpr})")
+                            pending = []
                         else:
-                            dexpr = build_display_expr(d)
-                        for it in pending:
-                            pieces.append(f"CobolHelpers.Delim({build_display_expr(it)}, {dexpr})")
-                        pending = []
-                    else:
-                        pending.append(t)
-                    k += 1
-                if pending or not pieces:
-                    ok = False
+                            pending.append(t)
+                        k += 1
+                    if pending or not pieces:
+                        ok = False
+                    if str_ptr and ('(' in str_ptr or hyphens_to_underscores(str_ptr).upper() not in NUMBUF_MAP):
+                        ok = False
                 if ok:
                     tgt = rewrite_subscripts(hyphens_to_underscores(target))
-                    emit(f"            {tgt} = CobolHelpers.StringInto({tgt}, new string[] {{ {', '.join(pieces)} }});")
+                    if str_ptr or size_err:
+                        loop_counter[0] += 1
+                        sk = loop_counter[0]
+                        p_expr = f"(int)({hyphens_to_underscores(str_ptr)})" if str_ptr else "1"
+                        emit("            {")
+                        emit(f"            var _s{sk} = CobolHelpers.StringIntoP({tgt}, new string[] {{ {', '.join(pieces)} }}, {p_expr});")
+                        emit(f"            {tgt} = _s{sk}.text;")
+                        if str_ptr:
+                            emit("            " + store_stmt(str_ptr, f"(decimal)(_s{sk}.ptr)"))
+                        if size_err:
+                            emit(f"            bool _f{sk} = _s{sk}.over;")
+                            se_stack.append({'verb': 'STRING', 'f': f"_f{sk}", 'open': False, 'block': True})
+                        else:
+                            emit("            }")
+                    else:
+                        emit(f"            {tgt} = CobolHelpers.StringInto({tgt}, new string[] {{ {', '.join(pieces)} }});")
                 else:
-                    emit(f"            // TODO: {stripped}")
+                    emit(f"            // TODO{' (not translated)' if hard else ''}: {stripped}")
+                    if size_err:
+                        se_stack.append({'verb': 'STRING', 'f': None, 'open': False, 'block': False})
                 continue
 
             # --- INSPECT target TALLYING | REPLACING | CONVERTING ---
@@ -2040,28 +2063,90 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 continue
 
             # --- UNSTRING source DELIMITED BY [ALL] d [OR [ALL] d2] INTO t1 t2 ... ---
-            m_uns = re.match(r'UNSTRING\s+(\S+)\s+DELIMITED\s+(?:BY\s+)?(.+?)\s+INTO\s+(.+?)\.?$', stripped, re.IGNORECASE)
-            if m_uns and not re.search(r'\b(COUNT|DELIMITER|TALLYING|POINTER|OVERFLOW)\b', stripped, re.IGNORECASE):
-                u_src, u_delim, u_into = m_uns.groups()
-                receivers = u_into.replace(',', ' ').split()
-                if any(TYPE_MAP.get(re.sub(r'\(.*$', '', hyphens_to_underscores(r)).upper()) or ':' in r or r.count('(') != r.count(')') for r in receivers):
-                    emit(f"            // TODO: {stripped}")          # numeric receivers: not handled yet
-                    continue
-                d_exprs, d_alls = [], []
-                for part in re.split(r'\s+OR\s+', u_delim, flags=re.IGNORECASE):
-                    part = part.strip()
-                    is_all = bool(re.match(r'ALL\s+', part, re.IGNORECASE))
-                    if is_all:
-                        part = re.sub(r'^ALL\s+', '', part, flags=re.IGNORECASE)
-                    d_exprs.append('" "' if part.upper() in ('SPACE', 'SPACES') else build_display_expr(part))
-                    d_alls.append('true' if is_all else 'false')
-                loop_counter[0] += 1
-                uv = f"_u{loop_counter[0]}"
-                emit("            {")
-                emit(f"            var {uv} = CobolHelpers.Unstring({build_display_expr(u_src)}, new string[] {{ {', '.join(d_exprs)} }}, new bool[] {{ {', '.join(d_alls)} }}, {len(receivers)});")
-                for idx, rname in enumerate(receivers):
-                    emit(f"            if ({uv}.Length > {idx}) {rewrite_subscripts(hyphens_to_underscores(rname))} = {uv}[{idx}];")
-                emit("            }")
+            if re.match(r'UNSTRING\s', stripped, re.IGNORECASE):
+                m_uns = re.match(r'UNSTRING\s+(\S+)\s+DELIMITED\s+(?:BY\s+)?(.+?)\s+INTO\s+(.+?)(?:\s+END-UNSTRING)?\.?$',
+                                 stripped, re.IGNORECASE)
+                ok, hard = bool(m_uns), not m_uns
+                receivers, counts, u_ptr, u_tal = [], [], None, None
+                if m_uns:
+                    u_src, u_delim, u_tail = m_uns.groups()
+                    mp = re.search(r'\s+(?:WITH\s+)?POINTER\s+(\S+)', u_tail, re.IGNORECASE)
+                    if mp:
+                        u_ptr, u_tail = mp.group(1), u_tail[:mp.start()] + u_tail[mp.end():]
+                    mt = re.search(r'\s+TALLYING(?:\s+IN)?\s+(\S+)', u_tail, re.IGNORECASE)
+                    if mt:
+                        u_tal, u_tail = mt.group(1), u_tail[:mt.start()] + u_tail[mt.end():]
+                    rtoks, k2 = u_tail.replace(',', ' ').split(), 0
+                    while k2 < len(rtoks):
+                        tk = rtoks[k2].upper()
+                        if tk == 'COUNT' and receivers and counts[-1] is None:
+                            k2 += 1
+                            if k2 < len(rtoks) and rtoks[k2].upper() == 'IN':
+                                k2 += 1
+                            if k2 < len(rtoks):
+                                counts[-1] = rtoks[k2]
+                            else:
+                                ok = False
+                        elif tk in ('COUNT', 'DELIMITER'):
+                            ok = False                          # DELIMITER IN is not supported yet
+                            break
+                        else:
+                            receivers.append(rtoks[k2])
+                            counts.append(None)
+                        k2 += 1
+
+                    def _bad(nm):
+                        return ':' in nm or nm.count('(') != nm.count(')')
+
+                    def _isnum(nm):
+                        return bool(TYPE_MAP.get(re.sub(r'\(.*$', '', hyphens_to_underscores(nm)).upper()))
+
+                    if not receivers or any(_bad(x) or _isnum(x) for x in receivers):
+                        ok = False
+                    for x in counts + [u_tal]:
+                        if x and (_bad(x) or not _isnum(x)):
+                            ok = False
+                    if u_ptr and ('(' in u_ptr or hyphens_to_underscores(u_ptr).upper() not in NUMBUF_MAP):
+                        ok = False
+                if ok:
+                    d_exprs, d_alls = [], []
+                    for part in re.split(r'\s+OR\s+', u_delim, flags=re.IGNORECASE):
+                        part = part.strip()
+                        is_all = bool(re.match(r'ALL\s+', part, re.IGNORECASE))
+                        if is_all:
+                            part = re.sub(r'^ALL\s+', '', part, flags=re.IGNORECASE)
+                        d_exprs.append('" "' if part.upper() in ('SPACE', 'SPACES') else build_display_expr(part))
+                        d_alls.append('true' if is_all else 'false')
+                    loop_counter[0] += 1
+                    uk = loop_counter[0]
+                    uv = f"_u{uk}"
+                    if not (u_ptr or u_tal or any(counts) or size_err):
+                        emit("            {")
+                        emit(f"            var {uv} = CobolHelpers.Unstring({build_display_expr(u_src)}, new string[] {{ {', '.join(d_exprs)} }}, new bool[] {{ {', '.join(d_alls)} }}, {len(receivers)});")
+                        for idx, rname in enumerate(receivers):
+                            emit(f"            if ({uv}.Length > {idx}) {rewrite_subscripts(hyphens_to_underscores(rname))} = {uv}[{idx}];")
+                        emit("            }")
+                    else:
+                        u_pexpr = f"(int)({hyphens_to_underscores(u_ptr)})" if u_ptr else "1"
+                        emit("            {")
+                        emit(f"            var {uv} = CobolHelpers.UnstringX({build_display_expr(u_src)}, new string[] {{ {', '.join(d_exprs)} }}, new bool[] {{ {', '.join(d_alls)} }}, {len(receivers)}, {u_pexpr});")
+                        for idx, rname in enumerate(receivers):
+                            rcv = rewrite_subscripts(hyphens_to_underscores(rname))
+                            cnt = store_stmt(counts[idx], f"(decimal)({uv}.count[{idx}])") if counts[idx] else ""
+                            emit(f"            if ({uv}.used > {idx}) {{ {rcv} = {uv}.data[{idx}]; {cnt} }}")
+                        if u_ptr:
+                            emit("            " + store_stmt(u_ptr, f"(decimal)({uv}.ptr)"))
+                        if u_tal:
+                            emit("            " + store_stmt(u_tal, f"(decimal)({rewrite_subscripts(hyphens_to_underscores(u_tal))}) + {uv}.used"))
+                        if size_err:
+                            emit(f"            bool _f{uk} = {uv}.over;")
+                            se_stack.append({'verb': 'UNSTRING', 'f': f"_f{uk}", 'open': False, 'block': True})
+                        else:
+                            emit("            }")
+                else:
+                    emit(f"            // TODO{' (not translated)' if hard else ''}: {stripped}")
+                    if size_err:
+                        se_stack.append({'verb': 'UNSTRING', 'f': None, 'open': False, 'block': False})
                 continue
 
             # --- ACCEPT target [FROM DATE | DAY | TIME | DAY-OF-WEEK] ---

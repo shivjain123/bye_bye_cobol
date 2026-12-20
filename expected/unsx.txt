@@ -1,0 +1,10 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+EXIT CODE: 0
+----- output -----
+U1 OVERFLOW
+U1 [AA   ][BBB  ] 02 03 PTR 08 T 02
+U2 OK
+U2 [C    ][DDDD ][     ] PTR 14
+U3 BAD POINTER
+U3 [C    ] PTR 14
+U4 [AA   ][BBB  ][C    ] T 08
