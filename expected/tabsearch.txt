@@ -1,0 +1,16 @@
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
+WARNING: SEARCH ALL is done as a scan from the first element: same answer as the binary search on a sorted table, but unsorted tables or duplicate keys can differ
+EXIT CODE: 0
+----- output -----
+S1 FOUND CC 030
+S2 NOT FOUND
+S3 NOT FOUND
+S4 BB
+S5 DONE
+S6 BB AND 20
+A1 FOUND 040
+A2 NOT FOUND
+V 2
+P1 FOUND
+P1 DONE
+I FOUND AA

@@ -1,0 +1,5 @@
+--- 1 statement(s) not translated (search Hello.cs for TODO) ---
+// TODO: SEARCH WS-E
+EXIT CODE: 0
+----- output -----
+DONE

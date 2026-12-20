@@ -376,6 +376,9 @@ def compute_layout(cobol_code):
         item['root'] = stack[0]['item']['name'] if stack else name
         item['in_occurs'] = item['occurs'] > 1 or any(g['item']['occurs'] > 1 for g in stack)
         item['has_value'] = bool(re.search(r'\bVALUES?\b', rest, re.IGNORECASE))
+        ix_m = re.search(r'\bINDEXED\s+BY\s+(.+)$', rest, re.IGNORECASE)
+        item['indexed'] = re.findall(r'[A-Z][A-Z0-9-]*', ix_m.group(1).upper()) if ix_m else []
+        item['depending'] = bool(re.search(r'\bDEPENDING\b', rest, re.IGNORECASE))
         vm = re.search(r'''\bVALUES?\s+(?:(?:IS|ARE)\s+)?((?:ALL\s+)?(?:'[^']*'|"[^"]*"|[A-Z0-9+\-.]+))''', rest, re.IGNORECASE)
         item['value'] = vm.group(1) if vm else None
 
@@ -585,6 +588,74 @@ def cics_names(text):
         nm = m.group(1).upper()
         return str(DFHRESP_VALUES[nm]) if nm in DFHRESP_VALUES else "DFHRESP_" + nm.replace('-', '_')
     return re.sub(r'\bDFHRESP\s*\(\s*([A-Za-z0-9-]+)\s*\)', _r, text, flags=re.IGNORECASE)
+
+SEARCH_VERBS = ('DISPLAY', 'MOVE', 'ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE', 'COMPUTE', 'PERFORM', 'SET', 'GO', 'STOP',
+                'GOBACK', 'EXIT', 'CONTINUE', 'INITIALIZE', 'STRING', 'UNSTRING', 'INSPECT', 'ACCEPT', 'IF', 'EVALUATE',
+                'READ', 'WRITE', 'OPEN', 'CLOSE', 'CALL', 'NEXT', 'EXEC', 'SEARCH')
+SEARCH_VERB = re.compile(r'(?<![\w-])(?:' + '|'.join(SEARCH_VERBS) + r')(?![\w-])', re.IGNORECASE)
+SEARCH_SPLIT = re.compile(r'(?<![\w-])(AT\s+END|WHEN|END-SEARCH)(?![\w-])', re.IGNORECASE)
+
+def split_search_clauses(lines):
+    # inside a SEARCH: SEARCH, AT END, WHEN cond, END-SEARCH and every inline statement go on their own lines
+    out, in_proc, depth = [], False, 0
+    for ln in lines:
+        body = ln[7:] if (len(ln) > 7 and ln[:6].strip().isdigit()) else ln
+        s = body.strip()
+        if "PROCEDURE DIVISION" in s.upper():
+            in_proc = True
+        if not in_proc or not s or s.startswith('*') or (len(ln) > 6 and ln[6] in '*/'):
+            out.append(ln)
+            continue
+        lits = []
+        m = re.sub(r"'[^']*'|\"[^\"]*\"", lambda x: (lits.append(x.group(0)) or f"\x01{len(lits) - 1}\x01"), s)
+        opens = re.match(r'SEARCH(?![\w-])', m, re.IGNORECASE) is not None
+        pieces = [m]
+        if opens or depth > 0:
+            parts = SEARCH_SPLIT.split(m)
+            pieces = [parts[0].strip()] if parts[0].strip() else []
+            for i in range(1, len(parts), 2):
+                d, t = re.sub(r'\s+', ' ', parts[i].upper()), parts[i + 1].strip()
+                if d == 'WHEN':
+                    vm = SEARCH_VERB.search(t)
+                    cond, rest = (t[:vm.start()].strip(), t[vm.start():].strip()) if vm else (t, '')
+                    pieces.append(('WHEN ' + cond) if cond else 'WHEN')
+                    if rest:
+                        pieces.append(rest)
+                else:
+                    pieces.append(d)
+                    if t:
+                        pieces.append(t)
+            if len(pieces) > 1 and pieces[-1] == '.':
+                pieces[-2:] = [pieces[-2] + '.']
+        if len(pieces) <= 1:
+            out.append(ln)
+        else:
+            for p in pieces:
+                out.append(' ' * 11 + re.sub(r'\x01(\d+)\x01', lambda x: lits[int(x.group(1))], p))
+        depth += (1 if opens else 0) - len(re.findall(r'(?<![\w-])END-SEARCH(?![\w-])', m, re.IGNORECASE))
+        depth = 0 if m.rstrip().endswith('.') else max(0, depth)
+    return out
+
+def finish_search(st):
+    # replace the //@SEARCH marker with the C# scan loop (every WHEN condition is known by now)
+    if not st['ok']:
+        return
+    body = st['para']["body"]
+    marker = f"            //@SEARCH {st['k']}"
+    if marker not in body:
+        return
+    k, ix = st['k'], st['idx']
+    step = ix + "++;" + ((" " + st['extra']) if st['extra'] else "")
+    new = [f"            int _w{k} = 0;"]
+    if st['all']:
+        new.append(f"            {ix} = 1;")
+    new.append(f"            while (_w{k} == 0 && {ix} >= 1 && {ix} <= {st['n']}) {{")
+    for i, c in enumerate(st['conds'], 1):
+        new.append(f"                {'if' if i == 1 else 'else if'} ({c}) _w{k} = {i};")
+    new.append(f"                if (_w{k} == 0) {{ {step} }}")
+    new.append("            }")
+    at = body.index(marker)
+    body[at:at + 1] = new
 
 def open_braces(body):
     """How many C# blocks are still open in a paragraph body (quoted text and comment lines are ignored)."""
@@ -1070,11 +1141,13 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 last_idx = len(merged) - 1
     lines = merged
     lines = split_read_clauses(lines)
+    lines = split_search_clauses(lines)
     lines = mark_size_errors(lines)
     layout_fields = compute_layout(cobol_code)
     prop_map = PROP_MAP = build_prop_map(layout_fields)
     OCCNUM_MAP = build_occnum_map(layout_fields)
     TEXTOCC_MAP = build_textocc_map(layout_fields)
+    idx_set = {n.replace('-', '_').upper() for f in layout_fields for n in f.get('indexed', [])}
     INIT_MAP = build_init_map(layout_fields)
     NUM_MAP = build_num_map(layout_fields)
     LEN_MAP = build_len_map(layout_fields)
@@ -1110,6 +1183,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     eval_stack = []        # open EVALUATE statements (they can nest)
     read_stack = []
     se_stack = []
+    search_stack = []
     loop_counter = [0]     # numbers generated for-loops so nested ones get distinct names
     pending_period = False   # the previous statement ended with a period: it must close every open IF/loop/EVALUATE
 
@@ -1299,6 +1373,9 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 eval_stack.clear()
                 read_stack.clear()
                 se_stack.clear()
+                for s_open in search_stack:
+                    finish_search(s_open)
+                search_stack.clear()
             pending_period = stripped.rstrip().endswith('.')
             is_area_a = (len(original) > 7 and original[7] != ' ')
             if is_area_a:
@@ -1337,6 +1414,71 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
 
             if stripped.rstrip('.') == "END-IF":
                 emit("            }")
+                continue
+
+            # --- SEARCH / SEARCH ALL ... AT END ... WHEN ... END-SEARCH ---
+            m_srch = re.match(r'SEARCH\s+(ALL\s+)?([A-Z0-9-]+)(?:\s+VARYING\s+(\S+?))?\.?$', stripped, re.IGNORECASE)
+            if m_srch:
+                s_all, s_tab = bool(m_srch.group(1)), m_srch.group(2).upper()
+                s_var = hyphens_to_underscores(m_srch.group(3)) if m_srch.group(3) else None
+                tbl = next((f for f in layout_fields if f['name'] == s_tab and f['occurs'] > 1), None)
+                ixs = [x.replace('-', '_') for x in tbl['indexed']] if tbl else []
+                s_idx, s_extra = (ixs[0] if ixs else None), None
+                s_ok = bool(tbl and ixs and not tbl['depending'] and not (s_var and '(' in s_var))
+                if s_ok and s_var:
+                    if s_var.upper() in [x.upper() for x in ixs]:
+                        s_idx = next(x for x in ixs if x.upper() == s_var.upper())
+                    elif s_var.upper() in NUM_MAP:
+                        s_extra = store_stmt(s_var, f"(decimal)({s_var}) + 1")
+                    elif s_var.upper() in idx_set:
+                        s_extra = f"{s_var}++;"
+                    else:
+                        s_ok = False
+                loop_counter[0] += 1
+                srch = {'k': loop_counter[0], 'ok': s_ok, 'all': s_all, 'idx': s_idx, 'extra': s_extra,
+                        'n': tbl['occurs'] if s_ok else 0, 'conds': [], 'open': False,
+                        'rd': len(read_stack), 'ev': len(eval_stack), 'para': current_para}
+                if s_ok:
+                    if s_all:
+                        s_msg = "SEARCH ALL is done as a scan from the first element: same answer as the binary search on a sorted table, but unsorted tables or duplicate keys can differ"
+                        if s_msg not in COPY_WARNINGS:
+                            COPY_WARNINGS.append(s_msg)
+                    emit("            {")
+                    emit(f"            //@SEARCH {srch['k']}")
+                else:
+                    emit(f"            // TODO: {stripped}")
+                search_stack.append(srch)
+                continue
+
+            if (re.match(r'AT\s+END\.?$', stripped, re.IGNORECASE) and search_stack
+                    and len(read_stack) == search_stack[-1]['rd']):
+                srch = search_stack[-1]
+                emit(f"            if (_w{srch['k']} == 0) {{" if srch['ok'] else "            if (false) {")
+                srch['open'] = True
+                continue
+
+            m_swh = re.match(r'WHEN\s+(.+?)\.?$', stripped, re.IGNORECASE)
+            if m_swh and search_stack and len(eval_stack) == search_stack[-1]['ev']:
+                srch = search_stack[-1]
+                w_text = m_swh.group(1).strip()
+                if srch['ok']:
+                    srch['conds'].append(convert_cond(w_text))
+                    collect_names(w_text)
+                    w_test = f"_w{srch['k']} == {len(srch['conds'])}"
+                else:
+                    w_test = "false"
+                emit(("            } else if (" if srch['open'] else "            if (") + w_test + ") {")
+                srch['open'] = True
+                continue
+
+            if stripped.rstrip('.').upper() == "END-SEARCH":
+                if search_stack:
+                    srch = search_stack.pop()
+                    if srch['open']:
+                        emit("            }")
+                    if srch['ok']:
+                        emit("            }")
+                        finish_search(srch)
                 continue
 
             m_eval = re.match(r'EVALUATE\s+(.+?)\.?$', stripped, re.IGNORECASE)
@@ -1759,6 +1901,42 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                         emit(f"            // TODO: SET {nm} TO {set_val}")
                 continue
 
+            # --- SET index TO n / UP BY n / DOWN BY n (the index statements SEARCH needs) ---
+            m_setix = re.match(r'SET\s+(.+?)\s+(TO|UP\s+BY|DOWN\s+BY)\s+(\S+?)\.?$', stripped, re.IGNORECASE)
+            if m_setix:
+                set_t, set_op, set_v = m_setix.groups()
+                set_op = re.sub(r'\s+', ' ', set_op.upper())
+                set_vv = hyphens_to_underscores(set_v)
+                v_lit = re.fullmatch(r'\d+', set_vv) is not None
+                v_idx = set_vv.upper() in idx_set
+                v_num = set_vv.upper() in NUM_MAP or set_vv.upper() in NUMBUF_MAP
+                set_out, set_ok = [], True
+                for set_tg in (hyphens_to_underscores(x) for x in set_t.replace(',', ' ').split()):
+                    t_idx = set_tg.upper() in idx_set
+                    if set_op == 'TO':
+                        if t_idx and (v_lit or v_idx):
+                            set_out.append(f"{set_tg} = {set_vv};")
+                        elif t_idx and v_num:
+                            set_out.append(f"{set_tg} = (int)({set_vv});")
+                        elif v_idx and set_tg.upper() in NUM_MAP:
+                            set_out.append(store_stmt(set_tg, f"(decimal)({set_vv})"))
+                        else:
+                            set_ok = False
+                    else:
+                        set_sign = '+=' if set_op == 'UP BY' else '-='
+                        if t_idx and v_lit:
+                            set_out.append(f"{set_tg} {set_sign} {set_vv};")
+                        elif t_idx and v_num:
+                            set_out.append(f"{set_tg} {set_sign} (int)({set_vv});")
+                        else:
+                            set_ok = False
+                if set_ok and set_out:
+                    for set_s in set_out:
+                        emit("            " + set_s)
+                else:
+                    emit(f"            // TODO (not translated): {stripped}")
+                continue
+
             # --- GO TO paragraph (resolved to a paragraph number after all paragraphs are known) ---
             m_goto = re.match(r'GO\s+TO\s+([A-Z0-9][A-Z0-9-]*)\.?$', stripped, re.IGNORECASE)
             if m_goto:
@@ -2058,6 +2236,9 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     if pending_period and current_para is not None:              # the last sentence of the program
         for _ in range(max(0, open_braces(current_para["body"]))):
             current_para["body"].append("            }")
+    for s_open in search_stack:                                   # a SEARCH still open at the end of the program
+        finish_search(s_open)
+    search_stack.clear()
     # expand control-flow markers: PERFORM A THRU B -> Run(a, b); GO TO X -> throw to paragraph X
     names = [p["name"] for p in paragraphs]
     for para in paragraphs:
