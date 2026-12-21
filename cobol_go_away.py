@@ -450,6 +450,12 @@ COPY_PATHS = [        # where COPY looks, after the folder of the .cbl file itse
     r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\cpy-bms",
 ]
 COPY_WARNINGS = []
+FILE_MAP = {          # ASSIGN TO name -> the real data file on disk
+    "ACCTFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\acctdata.txt",
+    "CARDFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\carddata.txt",
+    "XREFFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\cardxref.txt",
+    "CUSTFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\custdata.txt",
+}
 BINARY_TRUNCATE = True   # COMP / BINARY fields cut extra high digits down to the PIC size on every store (IBM's TRUNC(STD), GnuCOBOL's default). False lets the full binary range through (IBM's TRUNC(BIN)). Compilers differ, so it's a switch. COMP-5 is always native binary and never cut.
 BUILTIN_COPYBOOKS = {"DFHAID"}   # emulated by the translator itself (attention keys): never pasted in
 DFHRESP_VALUES = {   # CICS response codes (EIBRESP values)
@@ -1068,8 +1074,8 @@ def build_file_map(code, fields):
             target = a.group(1) if a else name
             lit = lits[int(target[1:-1])][1:-1] if target.startswith('\x01') else None
             files[name] = {'lit': lit, 'target': target, 'status': fs.group(1) if fs else None,
-                           'lines': 'LINE SEQUENTIAL' in rest,
-                           'ok': not re.search(r'\b(INDEXED|RELATIVE)\b', rest)}
+                           'lines': 'LINE SEQUENTIAL' in rest or 'INDEXED' in rest,
+                           'ok': not re.search(r'\bRELATIVE\b', rest) and not (re.search(r'\bINDEXED\b', rest) and re.search(r'ACCESS (?:MODE )?(?:IS )?(?:RANDOM|DYNAMIC)', rest))}
             continue
         fd = re.match(r'FD ([A-Z0-9-]+)', s)
         if fd:
@@ -2194,7 +2200,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                         elif fi['target'].replace('-', '_') in LEN_MAP:          # file name held in a variable
                             path = fi['target'].replace('-', '_') + ".Trim()"
                         else:                                  # external name: used as the file name
-                            path = '"' + fi['target'] + '"'
+                            path = '"' + FILE_MAP.get(fi['target'], fi['target']).replace('\\', '\\\\') + '"'
                         how = f"OpenInput({path})" if mode == 'INPUT' else f"Open({path}, {'true' if mode == 'EXTEND' else 'false'})"
                         out.append(file_call(u, f"F_{u.replace('-', '_')}.{how}"))
                     else:
