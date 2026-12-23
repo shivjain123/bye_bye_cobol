@@ -451,6 +451,13 @@ COPY_PATHS = [        # where COPY looks, after the folder of the .cbl file itse
 ]
 COPY_WARNINGS = []
 FILE_MAP = {          # ASSIGN TO name -> the real data file on disk
+    "DALYTRAN": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\dailytran.txt",
+    "CARDXREF": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\cardxref.txt",
+    "TCATBALF": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\tcatbal.txt",
+    "TRANTYPE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\trantype.txt",
+    "TRANCATG": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\trancatg.txt",
+    "DISCGRP": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\discgrp.txt",
+    "TRANFILE": "tranfile.txt",
     "ACCTFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\acctdata.txt",
     "CARDFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\carddata.txt",
     "XREFFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\cardxref.txt",
@@ -1036,7 +1043,7 @@ def split_read_clauses(lines):
             in_read = True
         parts = [m]
         if in_read:
-            parts = re.split(r'(?<![\w-])((?:NOT\s+)?AT\s+END|END-READ)(?![\w-])', m, flags=re.IGNORECASE)
+            parts = re.split(r'(?<![\w-])((?:NOT\s+)?(?:AT\s+END|INVALID(?:\s+KEY)?)|END-READ)(?![\w-])', m, flags=re.IGNORECASE)
             parts = [p.strip() for p in parts if p.strip()]
         if len(parts) > 1 and parts[-1] == '.':
             parts[-2:] = [parts[-2] + '.']
@@ -1074,8 +1081,10 @@ def build_file_map(code, fields):
             target = a.group(1) if a else name
             lit = lits[int(target[1:-1])][1:-1] if target.startswith('\x01') else None
             files[name] = {'lit': lit, 'target': target, 'status': fs.group(1) if fs else None,
-                           'lines': 'LINE SEQUENTIAL' in rest or 'INDEXED' in rest,
-                           'ok': not re.search(r'\bRELATIVE\b', rest) and not (re.search(r'\bINDEXED\b', rest) and re.search(r'ACCESS (?:MODE )?(?:IS )?(?:RANDOM|DYNAMIC)', rest))}
+                           'lines': 'LINE SEQUENTIAL' in rest or 'INDEXED' in rest or target in FILE_MAP,
+                           'ok': not re.search(r'\bRELATIVE\b', rest) and not (re.search(r'\bINDEXED\b', rest) and re.search(r'ACCESS (?:MODE )?(?:IS )?DYNAMIC', rest)),
+                           'random': bool(re.search(r'\bINDEXED\b', rest) and re.search(r'ACCESS (?:MODE )?(?:IS )?RANDOM', rest)),
+                           'keyname': (re.search(r'(?<!ALTERNATE )\bRECORD KEY (?:IS )?([A-Z0-9-]+)', rest) or [None, None])[1]}
             continue
         fd = re.match(r'FD ([A-Z0-9-]+)', s)
         if fd:
@@ -1099,6 +1108,13 @@ def build_file_map(code, fields):
                 files[t]['ok'] = False
         else:
             mode = None
+
+    for fi in files.values():                       # INDEXED + ACCESS RANDOM: where the record key sits inside the record
+        kf = next((f for f in fields if f['name'] == fi['keyname']), None) if fi['keyname'] else None
+        fi['key'] = (kf['offset'], kf['size']) if (fi['random'] and kf) else None
+        if fi['random'] and not fi['key']:
+            fi['ok'] = False
+
     return files, recs
 
 
@@ -1166,7 +1182,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     for fname, fi in files.items():
         if fi['ok']:
             csharp_vars.append(f"        public static CobolFile F_{fname.replace('-', '_')} = new CobolFile("
-                               f"{str(fi['lines']).lower()}, {str(LINE_SEQ_TRIM).lower()});")
+                               f"{str(fi['lines']).lower()}, {str(LINE_SEQ_TRIM).lower()}"
+                               + (f", {fi['key'][0]}, {fi['key'][1]}" if fi.get('key') else "") + ");")
 
     def file_call(fname, call):
         status = files[fname]['status']
@@ -2200,7 +2217,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                         elif fi['target'].replace('-', '_') in LEN_MAP:          # file name held in a variable
                             path = fi['target'].replace('-', '_') + ".Trim()"
                         else:                                  # external name: used as the file name
-                            path = '"' + FILE_MAP.get(fi['target'], fi['target']).replace('\\', '\\\\') + '"'
+                            path = '"' + FILE_MAP.get(fi['target'], fi['target']).replace('\\', '\\\\') + '"' #type: ignore
                         how = f"OpenInput({path})" if mode == 'INPUT' else f"Open({path}, {'true' if mode == 'EXTEND' else 'false'})"
                         out.append(file_call(u, f"F_{u.replace('-', '_')}.{how}"))
                     else:
@@ -2212,12 +2229,12 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     emit(f"            // TODO: {stripped}")
                 continue
 
-            m_read = re.match(r'READ\s+([A-Z0-9-]+)(?:\s+NEXT)?(?:\s+RECORD)?(?:\s+INTO\s+([A-Z0-9-]+))?\.?$', stripped, re.IGNORECASE)
+            m_read = re.match(r'READ\s+([A-Z0-9-]+)(?:\s+NEXT)?(?:\s+RECORD)?(?:\s+INTO\s+([A-Z0-9-]+))?(?:\s+KEY\s+(?:IS\s+)?([A-Z0-9-]+))?\.?$', stripped, re.IGNORECASE)
             if m_read:
                 fname, into = m_read.group(1).upper(), m_read.group(2)
                 rname = next((r for r, v in file_recs.items() if v[0] == fname), None)
                 into_cs = into.replace('-', '_') if into else None
-                if fname in files and files[fname]['ok'] and rname and (not into or (into_cs or '').upper() in LEN_MAP):
+                if fname in files and files[fname]['ok'] and rname and (not m_read.group(3) or m_read.group(3).upper() == files[fname]['keyname']) and (not into or (into_cs or '').upper() in LEN_MAP):
                     loop_counter[0] += 1
                     rv = f"_r{loop_counter[0]}"
                     size = file_recs[rname][1]
@@ -2233,6 +2250,15 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     read_stack.append({'rv': None, 'check': None, 'open': False})
                 continue
 
+            m_inv = re.match(r'(NOT\s+)?INVALID(?:\s+KEY)?\.?$', stripped, re.IGNORECASE)
+            if m_inv and read_stack:
+                rd = read_stack[-1]
+                test = "false" if rd['rv'] is None else f'{rd["rv"]} == "{"00" if m_inv.group(1) else "23"}"'
+                emit(("            } else if (" if rd['open'] else "            if (") + test + ") {")
+                rd['open'] = True
+                if rd['check'] is not None and not m_inv.group(1):     # INVALID KEY handles status 23 itself
+                    current_para["body"][rd['check']] = f'            if ({rd["rv"]} != "23") CobolFile.Must({rd["rv"]});'
+                continue
             m_end = re.match(r'(NOT\s+)?AT\s+END\.?$', stripped, re.IGNORECASE)
             if m_end and read_stack:
                 rd = read_stack[-1]
@@ -2312,6 +2338,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 continue
 
             if re.match(r'(READ|WRITE|OPEN|CLOSE|CALL)\s+', stripped, re.IGNORECASE):
+                if stripped.upper().startswith('READ '):
+                    read_stack.append({'rv': None, 'check': None, 'open': False})   # untranslated READ: its AT END / INVALID KEY bodies must not run
                 emit(f"            // TODO: {stripped}")
                 collect_names(stripped)
                 continue

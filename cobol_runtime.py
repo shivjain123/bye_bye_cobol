@@ -423,6 +423,9 @@ RT_FILE = r"""public sealed class CobolFile {
     bool lineOpen;   // a record was written without its line break yet (AFTER ADVANCING)
     readonly bool lines, trim;
     public CobolFile(bool lines, bool trim) { this.lines = lines; this.trim = trim; }
+    System.Collections.Generic.Dictionary<string, string> idx;   // INDEXED + ACCESS RANDOM files: loaded whole, looked up by key
+    int keyOff = -1, keyLen;
+    public CobolFile(bool lines, bool trim, int keyOff, int keyLen) : this(lines, trim) { this.keyOff = keyOff; this.keyLen = keyLen; }
     public string Open(string path, bool extend) {
         if (w != null || r != null) return "41";
         try { w = new System.IO.StreamWriter(path, extend, System.Text.Encoding.Latin1); w.AutoFlush = true; return "00"; }
@@ -431,10 +434,26 @@ RT_FILE = r"""public sealed class CobolFile {
     public string OpenInput(string path) {
         if (w != null || r != null) return "41";
         if (!System.IO.File.Exists(path)) return "35";
-        try { r = new System.IO.StreamReader(path, System.Text.Encoding.Latin1); eof = false; return "00"; }
+        try {
+            r = new System.IO.StreamReader(path, System.Text.Encoding.Latin1); eof = false;
+            if (keyOff >= 0) {
+                idx = new System.Collections.Generic.Dictionary<string, string>();
+                foreach (var ln in System.IO.File.ReadAllLines(path, System.Text.Encoding.Latin1)) {
+                    string k = ln.PadRight(keyOff + keyLen).Substring(keyOff, keyLen);
+                    if (!idx.ContainsKey(k)) idx[k] = ln;
+                }
+            }
+            return "00";
+        }
         catch (Exception) { return "30"; }
     }
     public string Read(CobolRecord rec, int size) {
+        if (idx != null && r != null) {
+            string k = rec.Get(keyOff, keyLen), v;
+            if (!idx.TryGetValue(k, out v)) return "23";
+            rec.Set(0, size, v);
+            return "00";
+        }
         if (r == null) return "47";
         if (eof) return "46";
         string s;
