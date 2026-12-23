@@ -385,6 +385,7 @@ RT_HELPERS = r"""public static class CobolHelpers {
         if (joined.Length >= current.Length) return joined.Substring(0, current.Length);
         return joined + current.Substring(joined.Length);
     }
+    public static decimal Mod(decimal a, decimal b) => b == 0 ? 0 : a - b * Math.Floor(a / b);
     public static decimal Rnd(decimal v, int decDigits) => Math.Round(v, decDigits, MidpointRounding.AwayFromZero);
     public static bool SizeErr(decimal v, int intDigits, int decDigits) {
         decimal scale = 1;

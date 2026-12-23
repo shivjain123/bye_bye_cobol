@@ -1,6 +1,4 @@
 --- 0 statement(s) not translated (search Hello.cs for TODO) ---
-WARNING: field FD-CUST-DATA is declared 2 times (in FD-TRAN-RECORD, FD-CUSTFILE-REC); OF qualification is dropped, so only the first declaration is used
-WARNING: field FD-ACCT-DATA is declared 2 times (in FD-ACCTFILE-REC, FD-TRANFILE-REC); OF qualification is dropped, so only the first declaration is used
 EXIT CODE: 0
 ----- output -----
 START OF EXECUTION OF PROGRAM CBTRN01C

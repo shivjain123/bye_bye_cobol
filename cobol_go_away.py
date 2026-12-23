@@ -458,6 +458,8 @@ FILE_MAP = {          # ASSIGN TO name -> the real data file on disk
     "TRANCATG": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\trancatg.txt",
     "DISCGRP": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\discgrp.txt",
     "TRANFILE": "tranfile.txt",
+    "TRANREPT": "tranrept.txt",
+    "DATEPARM": "dateparm.txt",
     "ACCTFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\acctdata.txt",
     "CARDFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\carddata.txt",
     "XREFFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\cardxref.txt",
@@ -927,6 +929,7 @@ def convert_cond(cond):
     c = cics_names(c)
     c = expand_abbreviated(c)
     c = hyphens_to_underscores(c)
+    c = re.sub(r'(?<![\w-])FUNCTION\s+MOD\s*\(\s*([^(),]+?)\s*,\s*([^(),]+?)\s*\)', r'CobolHelpers.Mod(\1, \2)', c, flags=re.IGNORECASE)
     c = rewrite_class_conditions(c)
     c = replace_figurative_constants(c)
     c = c.replace(' NOT = ', ' != ').replace(' NOT EQUAL TO ', ' != ')
@@ -1117,11 +1120,105 @@ def build_file_map(code, fields):
 
     return files, recs
 
+DUP_PLAN = {}      # name declared more than once -> [{'new', 'parents', 'root', 'line'}, ...] (the first declaration keeps its name)
+DUP_BARE = set()   # duplicated names used without an OF qualifier
+DUP_UNRES = set()  # duplicated names whose OF qualifier did not pick exactly one declaration
+
+def disambiguate_names(code):
+    """A name declared in several records: rename the later copies to NAME-DUPn so each has its own bytes."""
+    global DUP_PLAN, DUP_BARE, DUP_UNRES
+    DUP_PLAN, DUP_BARE, DUP_UNRES = {}, set(), set()
+    lines = code.split('\n')
+    occ, stack, buf, start, in_data = {}, [], "", 0, False
+    for li, ln in enumerate(lines):
+        if len(ln) > 6 and ln[6] in '*/':
+            continue
+        head = ln[:6].strip()
+        body = ln[7:] if (len(ln) > 7 and (head == '' or head.isdigit())) else ln
+        s = body.strip()
+        if not s or s.startswith('*'):
+            continue
+        up = s.upper()
+        if "PROCEDURE DIVISION" in up:
+            break
+        if "DATA DIVISION" in up:
+            in_data = True
+            continue
+        if not in_data:
+            continue
+        if not buf:
+            start = li
+        buf = (buf + ' ' + s).strip()
+        if not buf.endswith('.'):
+            continue
+        stmt, buf = buf, ""
+        m = re.match(r'(\d{2})\s+([A-Z0-9][A-Z0-9-]*)', stmt, re.IGNORECASE)
+        if not m:
+            continue
+        level = int(m.group(1))
+        if level in (66, 88):
+            continue
+        if level == 77:
+            level = 1
+        name = m.group(2).upper()
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        if name != 'FILLER':
+            occ.setdefault(name, []).append({'line': start, 'parents': [n for _, n in reversed(stack)],
+                                              'root': stack[0][1] if stack else name})
+        stack.append((level, name))
+    plan = {n: o for n, o in occ.items() if len(o) > 1}
+    for name, olist in plan.items():
+        for k, o in enumerate(olist):
+            o['new'] = name
+            if k == 0:
+                continue
+            new = f"{name}-DUP{k + 1}"
+            fixed, n = re.subn(r'(?<![A-Za-z0-9-])(\d{2}\s+)' + re.escape(name) + r'(?![A-Za-z0-9-])',
+                               lambda m: m.group(1) + new, lines[o['line']], count=1, flags=re.IGNORECASE)
+            if n:
+                lines[o['line']] = fixed
+                o['new'] = new
+    DUP_PLAN = plan
+    return '\n'.join(lines)
+
+def _fits(parents, quals):
+    p = 0
+    for q in quals:
+        while p < len(parents) and parents[p] != q:
+            p += 1
+        if p >= len(parents):
+            return False
+        p += 1
+    return True
+
+def apply_qualifiers(text):
+    """NAME OF RECORD for a duplicated NAME: pick the declaration that sits inside RECORD."""
+    if not DUP_PLAN:
+        return text
+    parts = re.split(r"('[^']*'|\"[^\"]*\")", text)
+    for i in range(0, len(parts), 2):
+        for name, olist in DUP_PLAN.items():
+            def _r(m, name=name, olist=olist):
+                if not m.group(1).strip():
+                    DUP_BARE.add(name)
+                    return m.group(0)
+                quals = [q.upper() for q in re.findall(r'\bOF\s+([A-Za-z][A-Za-z0-9-]*)', m.group(1), re.IGNORECASE)]
+                hits = [o for o in olist if _fits(o['parents'], quals)]
+                if len(hits) == 1:
+                    return hits[0]['new']
+                DUP_UNRES.add(name)
+                return m.group(0)
+            parts[i] = re.sub(r'(?<![A-Za-z0-9-])' + re.escape(name) + r'(?![A-Za-z0-9-])((?:\s+OF\s+[A-Za-z][A-Za-z0-9-]*)*)',
+                              _r, parts[i], flags=re.IGNORECASE)
+    return ''.join(parts)
+
 
 def translate_cobol_to_csharp(cobol_code, src_dir=None):
     global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP, OCCNUM_MAP, TEXTOCC_MAP
     cobol_code = expand_copybooks(cobol_code, src_dir)
     cobol_code = convert_hex_literals(cobol_code)
+    cobol_code = disambiguate_names(cobol_code)
     lines = cobol_code.split('\n')
     # --- join continuation lines: in the PROCEDURE DIVISION, any line that doesn't start with a
     #     COBOL verb (and isn't a paragraph header) continues the previous statement ---
@@ -1207,6 +1304,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     read_stack = []
     se_stack = []
     search_stack = []
+    ns_labels = []
     loop_counter = [0]     # numbers generated for-loops so nested ones get distinct names
     pending_period = False   # the previous statement ended with a period: it must close every open IF/loop/EVALUATE
 
@@ -1235,7 +1333,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
             size_err, stripped = True, stripped[4:]
 
         if current_section == "PROCEDURE" and not stripped.upper().startswith("EXEC"):
-            stripped = drop_qualifiers(stripped)
+            stripped = drop_qualifiers(apply_qualifiers(stripped))
 
         upper = stripped.upper()
 
@@ -1394,6 +1492,9 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 for _ in range(max(0, open_braces(current_para["body"]))):
                     current_para["body"].append("            }")
                 eval_stack.clear()
+                for k_ns in ns_labels:
+                    current_para["body"].append(f"            _ns{k_ns}: ;")
+                ns_labels.clear()
                 read_stack.clear()
                 se_stack.clear()
                 for s_open in search_stack:
@@ -2332,6 +2433,11 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 else:
                     emit(f"            // TODO: {stripped}")
                 continue
+            if re.fullmatch(r'NEXT\s+SENTENCE\.?', stripped, re.IGNORECASE):
+                loop_counter[0] += 1
+                ns_labels.append(loop_counter[0])
+                emit(f"            goto _ns{loop_counter[0]};")
+                continue
             if stripped.rstrip('.') == "STOP RUN":
                 emit("            Environment.Exit(@RC@);"); continue
             if stripped.rstrip('.') == "GOBACK":
@@ -2375,6 +2481,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     if pending_period and current_para is not None:              # the last sentence of the program
         for _ in range(max(0, open_braces(current_para["body"]))):
             current_para["body"].append("            }")
+    for k_ns in ns_labels:
+        if current_para is not None:
+            current_para["body"].append(f"            _ns{k_ns}: ;")
+    ns_labels.clear()
     for s_open in search_stack:                                   # a SEARCH still open at the end of the program
         finish_search(s_open)
     search_stack.clear()
@@ -2400,6 +2510,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
             else:
                 new_body.append(ln)
         para["body"] = new_body
+    for nm in sorted(DUP_BARE | DUP_UNRES):
+        roots = ', '.join(o['root'] for o in DUP_PLAN[nm])
+        why = "it is used without OF qualification" if nm in DUP_BARE else "an OF qualifier did not pick exactly one declaration"
+        COPY_WARNINGS.append(f"field {nm} is declared {len(DUP_PLAN[nm])} times (in {roots}); {why}, so the first declaration is used")
     csharp_code = "#nullable disable\n"
     csharp_code += "#pragma warning disable CS0162, IL2026, IL3050, CS0252\n"
     csharp_code += "using System;\n\n"
@@ -2526,13 +2640,5 @@ if __name__ == "__main__":
             print("   " + t)
         for w in COPY_WARNINGS:
             print("WARNING: " + w)
-        seen = {}
-        for fld in compute_layout(cobol_source):
-            if fld['name'] != 'FILLER':
-                seen.setdefault(fld['name'], []).append(fld['root'])
-        for nm, roots in seen.items():
-            if len(roots) > 1:
-                print(f"WARNING: field {nm} is declared {len(roots)} times (in {', '.join(roots)}); "
-                      f"OF qualification is dropped, so only the first declaration is used")
     except FileNotFoundError:
         print("Error: Could not find hello.cbl")

@@ -1,5 +1,4 @@
 --- 0 statement(s) not translated (search Hello.cs for TODO) ---
-WARNING: field FD-ACCT-DATA is declared 2 times (in FD-TRANFILE-REC, FD-ACCTFILE-REC); OF qualification is dropped, so only the first declaration is used
 EXIT CODE: 4
 ----- output -----
 START OF EXECUTION OF PROGRAM CBTRN02C
