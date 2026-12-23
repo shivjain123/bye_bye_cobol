@@ -425,6 +425,8 @@ RT_FILE = r"""public sealed class CobolFile {
     public CobolFile(bool lines, bool trim) { this.lines = lines; this.trim = trim; }
     System.Collections.Generic.Dictionary<string, string> idx;   // INDEXED + ACCESS RANDOM files: loaded whole, looked up by key
     int keyOff = -1, keyLen;
+    bool io;
+    string ioPath;
     public CobolFile(bool lines, bool trim, int keyOff, int keyLen) : this(lines, trim) { this.keyOff = keyOff; this.keyLen = keyLen; }
     public string Open(string path, bool extend) {
         if (w != null || r != null) return "41";
@@ -470,6 +472,7 @@ RT_FILE = r"""public sealed class CobolFile {
     public string Write(string rec) { return WriteAdv(rec, 0, 0); }
     // mode: 0 plain, 1 AFTER n lines, 2 BEFORE n lines, 3 AFTER PAGE, 4 BEFORE PAGE
     public string WriteAdv(string rec, int mode, int n) {
+        if (io) return WriteIO(rec);
         if (w == null) return "48";
         if (!lines) { w.Write(rec); return "00"; }
         string t = trim ? rec.TrimEnd(' ') : rec;
@@ -491,8 +494,33 @@ RT_FILE = r"""public sealed class CobolFile {
         if (w == null && r == null) return "42";
         if (w != null && lineOpen) w.WriteLine();
         lineOpen = false;
+        if (io) { SaveIO(); io = false; }
         w?.Dispose(); r?.Dispose(); w = null; r = null;
         return "00";
+    }
+    public string OpenIO(string path) {
+        string s = OpenInput(path);
+        if (s == "00") { io = true; ioPath = path; }
+        return s;
+    }
+    public string WriteIO(string rec) {
+        string k = rec.PadRight(keyOff + keyLen).Substring(keyOff, keyLen);
+        if (idx.ContainsKey(k)) return "22";
+        idx[k] = rec;
+        return "00";
+    }
+    public string Rewrite(string rec) {
+        if (!io) return "49";
+        string k = rec.PadRight(keyOff + keyLen).Substring(keyOff, keyLen);
+        if (!idx.ContainsKey(k)) return "23";
+        idx[k] = rec;
+        return "00";
+    }
+    void SaveIO() {
+        var keys = new System.Collections.Generic.List<string>(idx.Keys);
+        keys.Sort(StringComparer.Ordinal);
+        using (var sw = new System.IO.StreamWriter(System.IO.Path.GetFileName(ioPath) + ".new", false, System.Text.Encoding.Latin1))
+            foreach (var k in keys) sw.WriteLine(trim ? idx[k].TrimEnd(' ') : idx[k]);
     }
     public static void Must(string status) {
         if (status != "00") { Console.Error.WriteLine("File error, status " + status); Environment.Exit(1); }

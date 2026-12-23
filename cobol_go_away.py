@@ -1039,11 +1039,11 @@ def split_read_clauses(lines):
             continue
         lits = []
         m = re.sub(r"'[^']*'|\"[^\"]*\"", lambda x: (lits.append(x.group(0)) or f"\x01{len(lits) - 1}\x01"), s)
-        if re.search(r'(?<![\w-])READ(?![\w-])', m, re.IGNORECASE):
+        if re.search(r'(?<![\w-])(?:READ|REWRITE)(?![\w-])', m, re.IGNORECASE):
             in_read = True
         parts = [m]
         if in_read:
-            parts = re.split(r'(?<![\w-])((?:NOT\s+)?(?:AT\s+END|INVALID(?:\s+KEY)?)|END-READ)(?![\w-])', m, flags=re.IGNORECASE)
+            parts = re.split(r'(?<![\w-])((?:NOT\s+)?(?:AT\s+END|INVALID(?:\s+KEY)?)|END-READ|END-REWRITE)(?![\w-])', m, flags=re.IGNORECASE)
             parts = [p.strip() for p in parts if p.strip()]
         if len(parts) > 1 and parts[-1] == '.':
             parts[-2:] = [parts[-2] + '.']
@@ -1052,7 +1052,7 @@ def split_read_clauses(lines):
         else:
             for p in parts:
                 out.append(' ' * 11 + re.sub(r'\x01(\d+)\x01', lambda x: lits[int(x.group(1))], p))
-        if m.endswith('.') or 'END-READ' in m.upper():
+        if m.endswith('.') or 'END-READ' in m.upper() or 'END-REWRITE' in m.upper():
             in_read = False
     return out
 
@@ -1104,7 +1104,7 @@ def build_file_map(code, fields):
         elif mode and t in ('INPUT', 'OUTPUT', 'EXTEND', 'I-O'):
             mode = t
         elif mode and t in files:
-            if mode == 'I-O':
+            if mode == 'I-O' and not files[t]['random']:
                 files[t]['ok'] = False
         else:
             mode = None
@@ -1460,7 +1460,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 loop_counter[0] += 1
                 srch = {'k': loop_counter[0], 'ok': s_ok, 'all': s_all, 'idx': s_idx, 'extra': s_extra,
                         'n': tbl['occurs'] if s_ok else 0, 'conds': [], 'open': False,
-                        'rd': len(read_stack), 'ev': len(eval_stack), 'para': current_para}
+                        'rd': len(read_stack), 'ev': len(eval_stack), 'para': current_para} #type: ignore
                 if s_ok:
                     if s_all:
                         s_msg = "SEARCH ALL is done as a scan from the first element: same answer as the binary search on a sorted table, but unsorted tables or duplicate keys can differ"
@@ -2210,7 +2210,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     u = t.upper()
                     if u in ('INPUT', 'OUTPUT', 'EXTEND', 'I-O'):
                         mode = u
-                    elif mode in ('INPUT', 'OUTPUT', 'EXTEND') and u in files and files[u]['ok']:
+                    elif mode in ('INPUT', 'OUTPUT', 'EXTEND', 'I-O') and u in files and files[u]['ok']:
                         fi = files[u]
                         if fi['lit'] is not None:
                             path = '"' + fi['lit'].replace('\\', '\\\\').replace('"', '\\"') + '"'
@@ -2218,7 +2218,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                             path = fi['target'].replace('-', '_') + ".Trim()"
                         else:                                  # external name: used as the file name
                             path = '"' + FILE_MAP.get(fi['target'], fi['target']).replace('\\', '\\\\') + '"' #type: ignore
-                        how = f"OpenInput({path})" if mode == 'INPUT' else f"Open({path}, {'true' if mode == 'EXTEND' else 'false'})"
+                        how = f"OpenInput({path})" if mode == 'INPUT' else f"OpenIO({path})" if mode == 'I-O' else f"Open({path}, {'true' if mode == 'EXTEND' else 'false'})"
                         out.append(file_call(u, f"F_{u.replace('-', '_')}.{how}"))
                     else:
                         ok = False
@@ -2250,6 +2250,26 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     read_stack.append({'rv': None, 'check': None, 'open': False})
                 continue
 
+            m_rw = re.match(r'REWRITE\s+([A-Z0-9-]+)(?:\s+FROM\s+([A-Z0-9-]+))?\.?$', stripped, re.IGNORECASE)
+            if m_rw:
+                rname, src = m_rw.group(1).upper(), m_rw.group(2)
+                fname, size = file_recs.get(rname, (None, 0))
+                src_cs = src.replace('-', '_') if src and src.upper().replace('-', '_') in LEN_MAP else None
+                if fname in files and files[fname]['ok'] and files[fname].get('key') and (not src or src_cs):
+                    loop_counter[0] += 1
+                    rv = f"_r{loop_counter[0]}"
+                    rec = f"REC_{rname.replace('-', '_')}"
+                    if src:
+                        emit(f"            {rec}.Set(0, {size}, {src_cs});")
+                    emit(f"            var {rv} = F_{fname.replace('-', '_')}.Rewrite({rec}.Get(0, {size}));")
+                    emit("            " + file_call(fname, rv))
+                    check = len(current_para["body"]) - 1 if not files[fname]['status'] else None
+                    read_stack.append({'rv': rv, 'check': check, 'open': False})
+                else:
+                    emit(f"            // TODO: {stripped}")
+                    read_stack.append({'rv': None, 'check': None, 'open': False})
+                continue
+            
             m_inv = re.match(r'(NOT\s+)?INVALID(?:\s+KEY)?\.?$', stripped, re.IGNORECASE)
             if m_inv and read_stack:
                 rd = read_stack[-1]
@@ -2269,7 +2289,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     current_para["body"][rd['check']] = f'            if ({rd["rv"]} != "10") CobolFile.Must({rd["rv"]});'
                 continue
 
-            if stripped.rstrip('.').upper() == "END-READ":
+            if stripped.rstrip('.').upper() in ("END-READ", "END-REWRITE"):
                 if read_stack and read_stack.pop()['open']:
                     emit("            }")
                 continue
