@@ -1213,10 +1213,20 @@ def apply_qualifiers(text):
                               _r, parts[i], flags=re.IGNORECASE)
     return ''.join(parts)
 
+def strip_ident_area(code):
+    """Fixed-format columns 73-80 are an identification area the compiler ignores: cut it off."""
+    out = []
+    for ln in code.split('\n'):
+        if (72 < len(ln) <= 80 and ln[71] == ' ' and ' ' not in ln[72:].strip()
+                and (ln[:6].strip() == '' or ln[:6].isdigit()) and ln[6:7] not in ('*', '/')):
+            ln = ln[:72].rstrip()
+        out.append(ln)
+    return '\n'.join(out)
 
 def translate_cobol_to_csharp(cobol_code, src_dir=None):
     global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP, OCCNUM_MAP, TEXTOCC_MAP
     cobol_code = expand_copybooks(cobol_code, src_dir)
+    cobol_code = strip_ident_area(cobol_code)
     cobol_code = convert_hex_literals(cobol_code)
     cobol_code = disambiguate_names(cobol_code)
     lines = cobol_code.split('\n')
@@ -1233,6 +1243,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     in_proc = False
     last_idx = None   # index in merged of the last real (non-comment, non-blank) line
     in_exec = False   # True while inside an EXEC ... END-EXEC block
+    in_data = False   # True inside the DATA DIVISION
     for ln in lines:
         body = ln[7:] if (len(ln) > 7 and ln[:6].strip().isdigit()) else ln
         s = body.strip()
@@ -1240,6 +1251,16 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         if "PROCEDURE DIVISION" in up:
             in_proc = True
         is_blank_or_comment = (not s) or s.startswith('*')
+        if "DATA DIVISION" in up:
+            in_data = True
+        if "PROCEDURE DIVISION" in up:
+            in_data = False
+        if (in_data and last_idx is not None and not is_blank_or_comment
+                and not re.match(r'\d{1,2}(\s|$)', s) and not re.match(r'(FD|SD)\s', up)
+                and "DATA DIVISION" not in up and not up.endswith(" SECTION.")
+                and not merged[last_idx].rstrip().endswith('.')):
+            merged[last_idx] = merged[last_idx].rstrip() + ' ' + s      # a declaration that continues on the next line (VALUE on its own line, ...)
+            continue
         is_area_a = len(ln) > 7 and ln[7] != ' '          # paragraph headers start in Area A
         first = up.split(None, 1)[0].rstrip('.') if up else ''
         starts_stmt = first in STMT_STARTERS or first.startswith('END-') or first == 'EXEC'
