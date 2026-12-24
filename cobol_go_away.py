@@ -450,6 +450,7 @@ COPY_PATHS = [        # where COPY looks, after the folder of the .cbl file itse
     r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\cpy-bms",
 ]
 COPY_WARNINGS = []
+BINARY_FILES = {"EXPFILE"}   # ASSIGN names handled as fixed-length binary records (no line breaks): files whose records hold COMP / COMP-3 bytes
 FILE_MAP = {          # ASSIGN TO name -> the real data file on disk
     "DALYTRAN": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\dailytran.txt",
     "CARDXREF": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\cardxref.txt",
@@ -1084,7 +1085,7 @@ def build_file_map(code, fields):
             target = a.group(1) if a else name
             lit = lits[int(target[1:-1])][1:-1] if target.startswith('\x01') else None
             files[name] = {'lit': lit, 'target': target, 'status': fs.group(1) if fs else None,
-                           'lines': 'LINE SEQUENTIAL' in rest or 'INDEXED' in rest or target in FILE_MAP,
+                           'lines': ('LINE SEQUENTIAL' in rest or 'INDEXED' in rest or target in FILE_MAP) and target not in BINARY_FILES,
                            'ok': not re.search(r'\bRELATIVE\b', rest) and not (re.search(r'\bINDEXED\b', rest) and re.search(r'ACCESS (?:MODE )?(?:IS )?DYNAMIC', rest)),
                            'random': bool(re.search(r'\bINDEXED\b', rest) and re.search(r'ACCESS (?:MODE )?(?:IS )?RANDOM', rest)),
                            'keyname': (re.search(r'(?<!ALTERNATE )\bRECORD KEY (?:IS )?([A-Z0-9-]+)', rest) or [None, None])[1]}
@@ -1920,7 +1921,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 src_slice = bool(re.search(r'\(\s*[^()]*:[^()]*\)\s*$', val))      # NAME(start:len)
                 src_num = (OCCNUM_MAP[src_base][8:10] if ':' not in val and src_base in OCCNUM_MAP else None) if '(' in val else NUM_MAP.get(src_base)           # a plain numeric DISPLAY field
                 src_text = src_slice or (src_base in LEN_MAP and '(' not in val) or (src_base in TEXTOCC_MAP and '(' in val and ':' not in val)  # a text field, group or slice
-                if re.fullmatch(r'FUNCTION\s+CURRENT-DATE', val, re.IGNORECASE):
+                m_cd = re.fullmatch(r'FUNCTION\s+CURRENT-DATE\s*\(\s*(\d+)\s*:\s*(\d*)\s*\)', val, re.IGNORECASE)
+                if m_cd:
+                    val_norm = f"CobolHelpers.Slice(CobolHelpers.CurrentDate(), {m_cd.group(1)}, {m_cd.group(2) or -1})"
+                elif re.fullmatch(r'FUNCTION\s+CURRENT-DATE', val, re.IGNORECASE):
                     val_norm = "CobolHelpers.CurrentDate()"
                 elif re.fullmatch(r'DFHRESP\s*\(\s*[A-Za-z0-9-]+\s*\)', val, re.IGNORECASE):
                     val_norm = cics_names(val)
@@ -2481,6 +2485,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 continue
 
             if re.match(r"CALL\s+'CEE3ABD'", stripped, re.IGNORECASE):
+                emit('            Console.Error.WriteLine("ABEND, code " + CobolHelpers.CobolStr(ABCODE));')
                 emit("            Environment.Exit((int)ABCODE);")
                 continue
 
@@ -2568,6 +2573,9 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
             lit = ch if ord(ch) < 128 else f"\\u{ord(ch):04X}"
             cics_lines.append(f'        public static readonly string {nm} = "{lit}";')
             cics_decl.add(nm)
+    if 'ABCODE' not in declared_names and re.search(r"CALL\s+'CEE3ABD'", cobol_code, re.IGNORECASE):
+        cics_lines.append('        public static int ABCODE = 0;')
+        cics_decl.add('ABCODE')
     uses_rc = re.search(r'(?<![\w-])RETURN-CODE(?![\w-])', cobol_code, re.IGNORECASE) is not None
     rc_expr = "RETURN_CODE" if uses_rc else "0"
     if uses_rc and 'RETURN_CODE' not in declared_names:
