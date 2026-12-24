@@ -386,6 +386,12 @@ RT_HELPERS = r"""public static class CobolHelpers {
         return joined + current.Substring(joined.Length);
     }
     public static decimal Mod(decimal a, decimal b) => b == 0 ? 0 : a - b * Math.Floor(a / b);
+    public static void LoadParm(CobolRecord rec) {
+        string t = System.IO.File.Exists("parm.txt") ? System.IO.File.ReadAllText("parm.txt").Trim() : "";
+        int n = Math.Min(t.Length, rec.Buf.Length - 2);
+        rec.SetNum(0, 2, 0, true, "B", n);
+        rec.Set(2, n, t.Substring(0, n));
+    }
     public static decimal Rnd(decimal v, int decDigits) => Math.Round(v, decDigits, MidpointRounding.AwayFromZero);
     public static bool SizeErr(decimal v, int intDigits, int decDigits) {
         decimal scale = 1;
@@ -429,6 +435,9 @@ RT_FILE = r"""public sealed class CobolFile {
     bool io;
     string ioPath;
     public CobolFile(bool lines, bool trim, int keyOff, int keyLen) : this(lines, trim) { this.keyOff = keyOff; this.keyLen = keyLen; }
+    int altOff = -1, altLen;
+    System.Collections.Generic.Dictionary<string, string> idxAlt = new System.Collections.Generic.Dictionary<string, string>();
+    public CobolFile(bool lines, bool trim, int keyOff, int keyLen, int altOff, int altLen) : this(lines, trim, keyOff, keyLen) { this.altOff = altOff; this.altLen = altLen; }
     public string Open(string path, bool extend) {
         if (w != null || r != null) return "41";
         try { w = new System.IO.StreamWriter(path, extend, System.Text.Encoding.Latin1); w.AutoFlush = true; return "00"; }
@@ -444,6 +453,7 @@ RT_FILE = r"""public sealed class CobolFile {
                 foreach (var ln in System.IO.File.ReadAllLines(path, System.Text.Encoding.Latin1)) {
                     string k = ln.PadRight(keyOff + keyLen).Substring(keyOff, keyLen);
                     if (!idx.ContainsKey(k)) idx[k] = ln;
+                    if (altOff >= 0) { string a = ln.PadRight(altOff + altLen).Substring(altOff, altLen); if (!idxAlt.ContainsKey(a)) idxAlt[a] = ln; }
                 }
             }
             return "00";
@@ -522,6 +532,13 @@ RT_FILE = r"""public sealed class CobolFile {
         keys.Sort(StringComparer.Ordinal);
         using (var sw = new System.IO.StreamWriter(System.IO.Path.GetFileName(ioPath) + ".new", false, System.Text.Encoding.Latin1))
             foreach (var k in keys) sw.WriteLine(trim ? idx[k].TrimEnd(' ') : idx[k]);
+    }
+    public string ReadAlt(CobolRecord rec, int size) {
+        if (idx == null || r == null) return "47";
+        string v;
+        if (!idxAlt.TryGetValue(rec.Get(altOff, altLen), out v)) return "23";
+        rec.Set(0, size, v);
+        return "00";
     }
     public static void Must(string status) {
         if (status != "00") { Console.Error.WriteLine("File error, status " + status); Environment.Exit(1); }

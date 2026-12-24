@@ -938,6 +938,15 @@ def convert_cond(cond):
     c = re.sub(r'(?<![<>!=])=(?!=)', '==', c)
     c = re.sub(r'\bAND\b', '&&', c)
     c = re.sub(r'\bOR\b', '||', c)
+    def _mixed(m):
+        l, op, r = m.groups()
+        a, b = NUM_MAP.get(l.upper()), NUM_MAP.get(r.upper())
+        if a and r.upper() in LEN_MAP:
+            l = f"CobolHelpers.FmtNum({l}, {a[0]}, {a[1]})"
+        elif b and l.upper() in LEN_MAP:
+            r = f"CobolHelpers.FmtNum({r}, {b[0]}, {b[1]})"
+        return f"{l} {op} {r}"
+    c = re.sub(r'\b([A-Za-z]\w*)\s*(==|!=|NOT\s*={1,2})\s*([A-Za-z]\w*)\b', _mixed, c)
     c = rewrite_subscripts(c)
     c = re.sub(r'\x01(\d+)\x01', lambda m: lits[int(m.group(1))], c)   # put the quoted text back
     return normalize_strings(c)
@@ -1088,7 +1097,8 @@ def build_file_map(code, fields):
                            'lines': ('LINE SEQUENTIAL' in rest or 'INDEXED' in rest or target in FILE_MAP) and target not in BINARY_FILES,
                            'ok': not re.search(r'\bRELATIVE\b', rest) and not (re.search(r'\bINDEXED\b', rest) and re.search(r'ACCESS (?:MODE )?(?:IS )?DYNAMIC', rest)),
                            'random': bool(re.search(r'\bINDEXED\b', rest) and re.search(r'ACCESS (?:MODE )?(?:IS )?RANDOM', rest)),
-                           'keyname': (re.search(r'(?<!ALTERNATE )\bRECORD KEY (?:IS )?([A-Z0-9-]+)', rest) or [None, None])[1]}
+                           'keyname': (re.search(r'(?<!ALTERNATE )\bRECORD KEY (?:IS )?([A-Z0-9-]+)', rest) or [None, None])[1],
+                           'altname': (re.search(r'\bALTERNATE RECORD KEY (?:IS )?([A-Z0-9-]+)', rest) or [None, None])[1]}
             continue
         fd = re.match(r'FD ([A-Z0-9-]+)', s)
         if fd:
@@ -1116,6 +1126,8 @@ def build_file_map(code, fields):
     for fi in files.values():                       # INDEXED + ACCESS RANDOM: where the record key sits inside the record
         kf = next((f for f in fields if f['name'] == fi['keyname']), None) if fi['keyname'] else None
         fi['key'] = (kf['offset'], kf['size']) if (fi['random'] and kf) else None
+        af = next((f for f in fields if f['name'] == fi['altname']), None) if fi.get('altname') else None
+        fi['alt'] = (af['offset'], af['size']) if (fi['random'] and af) else None
         if fi['random'] and not fi['key']:
             fi['ok'] = False
 
@@ -1302,7 +1314,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         if fi['ok']:
             csharp_vars.append(f"        public static CobolFile F_{fname.replace('-', '_')} = new CobolFile("
                                f"{str(fi['lines']).lower()}, {str(LINE_SEQ_TRIM).lower()}"
-                               + (f", {fi['key'][0]}, {fi['key'][1]}" if fi.get('key') else "") + ");")
+                               + (f", {fi['key'][0]}, {fi['key'][1]}" if fi.get('key') else "") + (f", {fi['alt'][0]}, {fi['alt'][1]}" if fi.get('alt') else "") + ");")
 
     def file_call(fname, call):
         status = files[fname]['status']
@@ -1327,6 +1339,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     se_stack = []
     search_stack = []
     ns_labels = []
+    proc_using = None
     loop_counter = [0]     # numbers generated for-loops so nested ones get distinct names
     pending_period = False   # the previous statement ended with a period: it must close every open IF/loop/EVALUATE
 
@@ -1366,7 +1379,11 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         if "DATA DIVISION" in upper:
             current_section = "DATA"; continue
         if "PROCEDURE DIVISION" in upper:
-            current_section = "PROCEDURE"; continue
+            current_section = "PROCEDURE"
+            m_us = re.search(r'PROCEDURE\s+DIVISION\s+USING\s+([A-Z0-9-]+)', upper)
+            if m_us:
+                proc_using = m_us.group(1).replace('-', '_')
+            continue
         if upper.startswith("PROGRAM-ID"): continue
         if upper.startswith("AUTHOR"): continue
         if upper.startswith("SELECT "): continue
@@ -1984,6 +2001,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                         continue
                     info = NUM_MAP.get(tgt.upper())
                     cast = f"({info[2]})" if info and info[2] in ("int", "long") else ""
+                    quoted = re.fullmatch(r"""(['"])(\d+)\1""", val)
+                    if info and quoted:
+                        emit(f"            {tgt} = {cast}{fit_expr(quoted.group(2), info)};")
+                        continue
                     if info and src_text:                  # text -> number: the digits, right-justified
                         emit(f"            {tgt} = {cast}{fit_expr('CobolHelpers.ParseNum(' + val_norm + ')', info)};")
                     elif flen and not info and src_num:    # number -> text: the digits only (no sign, no decimal point)
@@ -2120,7 +2141,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                             for it in pending:
                                 pieces.append(f"CobolHelpers.Delim({build_display_expr(it)}, {dexpr})")
                             pending = []
-                        else:
+                        elif t not in (',', ';'):
                             pending.append(t)
                         k += 1
                     if pending or not pieces:
@@ -2360,12 +2381,12 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 fname, into = m_read.group(1).upper(), m_read.group(2)
                 rname = next((r for r, v in file_recs.items() if v[0] == fname), None)
                 into_cs = into.replace('-', '_') if into else None
-                if fname in files and files[fname]['ok'] and rname and (not m_read.group(3) or m_read.group(3).upper() == files[fname]['keyname']) and (not into or (into_cs or '').upper() in LEN_MAP):
+                if fname in files and files[fname]['ok'] and rname and (not m_read.group(3) or m_read.group(3).upper() in (files[fname]['keyname'], files[fname].get('altname'))) and (not into or (into_cs or '').upper() in LEN_MAP):
                     loop_counter[0] += 1
                     rv = f"_r{loop_counter[0]}"
                     size = file_recs[rname][1]
                     rec = f"REC_{rname.replace('-', '_')}"
-                    emit(f"            var {rv} = F_{fname.replace('-', '_')}.Read({rec}, {size});")
+                    emit(f"            var {rv} = F_{fname.replace('-', '_')}.{'ReadAlt' if (m_read.group(3) and m_read.group(3).upper() == files[fname].get('altname')) else 'Read'}({rec}, {size});")
                     emit("            " + file_call(fname, rv))
                     check = len(current_para["body"]) - 1 if not files[fname]['status'] else None
                     if into:
@@ -2637,7 +2658,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     csharp_code += "        }\n"
     csharp_code += "    }\n\n"
     csharp_code += "    public static void Main() {\n"
-    csharp_code += "        if (PARAS.Length > 0) Run(0, PARAS.Length - 1);\n"
+    csharp_code += "        " + (f"CobolHelpers.LoadParm(REC_{proc_using}); " if proc_using else "") + "if (PARAS.Length > 0) Run(0, PARAS.Length - 1);\n"
     csharp_code += "    }\n"
     csharp_code += "}\n\n"
     csharp_code += RT_GOTO

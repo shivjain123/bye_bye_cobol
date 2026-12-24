@@ -4,89 +4,43 @@ using System;
 
 public class CobolProgram {
     // --- Record layouts: @offset len bytes (calculated from the DATA DIVISION) ---
-    //   01 WS-REC  @0 len 16
-    //     05 WS-A  @0 len 4
-    //     05 WS-B  @4 len 3
-    //     05 WS-C  @7 len 5
-    //     05 WS-NAME  @12 len 4
-    //   01 WS-RAW  @0 len 16 REDEFINES WS-REC
-    //   01 WS-COPY  @0 len 16
-    //   01 WS-X  @0 len 4
-    //   01 WS-SGN  @0 len 3
-    //   01 WS-SGN-RAW  @0 len 3 REDEFINES WS-SGN
-    //   01 WS-V  @0 len 3
-    //   01 WS-NV  @0 len 3
-    //   01 WS-NV-RAW  @0 len 3 REDEFINES WS-NV
+    //   01 WS-I  @0 len 2
+    //   01 WS-START  @0 len 2
+    //   01 WS-STEP  @0 len 2
 
     // --- Record buffers: one per 01-level record (REDEFINES shares the same buffer) ---
-    public static CobolRecord REC_WS_REC = new CobolRecord(16);
-    public static CobolRecord REC_WS_RAW = REC_WS_REC;
-    public static CobolRecord REC_WS_COPY = new CobolRecord(16);
-    public static CobolRecord REC_WS_X = new CobolRecord(4);
-    public static CobolRecord REC_WS_SGN = new CobolRecord(3);
-    public static CobolRecord REC_WS_SGN_RAW = REC_WS_SGN;
-    public static CobolRecord REC_WS_V = new CobolRecord(3);
-    public static CobolRecord REC_WS_NV = new CobolRecord(3);
-    public static CobolRecord REC_WS_NV_RAW = REC_WS_NV;
+    public static CobolRecord REC_WS_I = new CobolRecord(2);
+    public static CobolRecord REC_WS_START = new CobolRecord(2);
+    public static CobolRecord REC_WS_STEP = new CobolRecord(2);
 
     // --- Variables ---
-        public static string WS_REC { get => REC_WS_REC.Get(0, 16); set => REC_WS_REC.Set(0, 16, value); }
-        public static int WS_A { get => (int)REC_WS_REC.GetNum(0, 4, 0, false, "D"); set => REC_WS_REC.SetNum(0, 4, 0, false, "D", value); }
-        public static int WS_B { get => (int)REC_WS_REC.GetNum(4, 3, 0, true, "D"); set => REC_WS_REC.SetNum(4, 3, 0, true, "D", value); }
-        public static decimal WS_C { get => REC_WS_REC.GetNum(7, 5, 2, false, "D"); set => REC_WS_REC.SetNum(7, 5, 2, false, "D", value); }
-        public static string WS_NAME { get => REC_WS_REC.Get(12, 4); set => REC_WS_REC.Set(12, 4, value); }
-        public static string WS_RAW { get => REC_WS_RAW.Get(0, 16); set => REC_WS_RAW.Set(0, 16, value); }
-        public static string WS_COPY { get => REC_WS_COPY.Get(0, 16); set => REC_WS_COPY.Set(0, 16, value); }
-        public static int WS_X { get => (int)REC_WS_X.GetNum(0, 4, 0, false, "D"); set => REC_WS_X.SetNum(0, 4, 0, false, "D", value); }
-        public static int WS_SGN { get => (int)REC_WS_SGN.GetNum(0, 3, 0, true, "D"); set => REC_WS_SGN.SetNum(0, 3, 0, true, "D", value); }
-        public static string WS_SGN_RAW { get => REC_WS_SGN_RAW.Get(0, 3); set => REC_WS_SGN_RAW.Set(0, 3, value); }
-        public static int WS_V { get => (int)REC_WS_V.GetNum(0, 3, 0, false, "D"); set => REC_WS_V.SetNum(0, 3, 0, false, "D", value); }
-        public static int WS_NV { get => (int)REC_WS_NV.GetNum(0, 3, 0, true, "D"); set => REC_WS_NV.SetNum(0, 3, 0, true, "D", value); }
-        public static string WS_NV_RAW { get => REC_WS_NV_RAW.Get(0, 3); set => REC_WS_NV_RAW.Set(0, 3, value); }
+        public static int WS_I { get => (int)REC_WS_I.GetNum(0, 2, 0, false, "D"); set => REC_WS_I.SetNum(0, 2, 0, false, "D", value); }
+        public static int WS_START { get => (int)REC_WS_START.GetNum(0, 2, 0, false, "D"); set => REC_WS_START.SetNum(0, 2, 0, false, "D", value); }
+        public static int WS_STEP { get => (int)REC_WS_STEP.GetNum(0, 2, 0, false, "D"); set => REC_WS_STEP.SetNum(0, 2, 0, false, "D", value); }
 
     // --- Initial values of COMP / COMP-3 fields (they live inside the record buffers) ---
     static CobolProgram() {
-        WS_A = 0;
-        WS_B = 0;
-        WS_C = 0;
-        WS_X = 0;
-        WS_SGN = 0;
-        WS_V = 7;
-        WS_NV = -12;
+        WS_I = 0;
+        WS_START = 0;
+        WS_STEP = 0;
     }
 
-    public static void MAIN_PARA() {
-            WS_A = (int)CobolHelpers.Fit(123, 4, 0);
-            WS_B = (int)CobolHelpers.FitS(-45, 3, 0);
-            WS_C = CobolHelpers.Fit(678.9M, 3, 2);
-            WS_NAME = "ABCD";
-            Console.WriteLine("A=[" + CobolHelpers.CobolStr(WS_RAW) + "]");
-            WS_COPY = WS_RAW;
-            WS_A = (int)CobolHelpers.Fit(0, 4, 0);
-            WS_B = (int)CobolHelpers.FitS(0, 3, 0);
-            WS_C = CobolHelpers.Fit(0, 3, 2);
-            WS_RAW = WS_COPY;
-            WS_X = (int)CobolHelpers.Fit(WS_A, 4, 0);
-            Console.WriteLine("B=[" + CobolHelpers.FmtNum(WS_X, 4, 0) + "]");
-            WS_SGN = (int)CobolHelpers.FitS(WS_B, 3, 0);
-            Console.WriteLine("C=[" + CobolHelpers.CobolStr(WS_SGN_RAW) + "]");
-            if (WS_B < 0) {
-            Console.WriteLine("D NEGATIVE");
+    public static void MAIN() {
+            for (WS_I = 1; !(WS_I >= 3); WS_I += 1) {
+            Console.WriteLine("GE " + CobolHelpers.FmtNum(WS_I, 2, 0));
             }
-            WS_X = (int)CobolHelpers.Fit((decimal)(WS_X) + ((decimal)(1)), 4, 0);
-            Console.WriteLine("E=[" + CobolHelpers.FmtNum(WS_X, 4, 0) + "]");
-            WS_SGN = (int)CobolHelpers.FitS(45, 3, 0);
-            Console.WriteLine("F=[" + CobolHelpers.CobolStr(WS_SGN_RAW) + "]");
-            Console.WriteLine("G=[" + CobolHelpers.FmtNum(WS_V, 3, 0) + "] H=[" + CobolHelpers.CobolStr(WS_NV_RAW) + "]");
-            REC_WS_REC.Set(0, 16, "");
-            WS_A = 0;
-            WS_B = 0;
-            WS_C = 0;
-            Console.WriteLine("I=[" + CobolHelpers.CobolStr(WS_RAW) + "]");
+            for (WS_I = 1; !(WS_I == 5); WS_I += 2) {
+            Console.WriteLine("EQ " + CobolHelpers.FmtNum(WS_I, 2, 0));
+            }
+            WS_START = (int)CobolHelpers.Fit(10, 2, 0);
+            WS_STEP = (int)CobolHelpers.Fit(5, 2, 0);
+            for (WS_I = WS_START; !(WS_I > 20); WS_I += WS_STEP) {
+            Console.WriteLine("VAR " + CobolHelpers.FmtNum(WS_I, 2, 0));
+            }
             Environment.Exit(0);
     }
 
-    public static readonly Action[] PARAS = new Action[] { MAIN_PARA };
+    public static readonly Action[] PARAS = new Action[] { MAIN };
 
     public static void Run(int from, int to) {
         int i = from;
@@ -179,6 +133,26 @@ public sealed class CobolRecord {
             if (neg) u = unchecked(0UL - u);
             for (int i = 0; i < len; i++) Buf[off + len - 1 - i] = (char)((u >> (8 * i)) & 0xFF);
         }
+    }
+    public bool IsNum(int off, int len, bool isSigned, string kind) {
+        if (kind == "D") {
+            for (int i = 0; i < len; i++) {
+                char c = Buf[off + i];
+                if (c >= '0' && c <= '9') continue;
+                if (isSigned && i == len - 1 && "{ABCDEFGHI}JKLMNOPQR".IndexOf(c) >= 0) continue;
+                return false;
+            }
+            return true;
+        }
+        if (kind == "P") {
+            for (int i = 0; i < len; i++) {
+                int b = Buf[off + i] & 0xFF, hi = b >> 4, lo = b & 0x0F;
+                if (hi > 9) return false;
+                if (i < len - 1 ? lo > 9 : lo < 0x0A) return false;
+            }
+            return true;
+        }
+        return true;
     }
     public void Set(int off, int len, string s) {
         s = s ?? "";
@@ -394,12 +368,88 @@ public static class CobolHelpers {
         int k = s.IndexOf(d, StringComparison.Ordinal);
         return k < 0 ? s : s.Substring(0, k);
     }
+    public static (string text, int ptr, bool over) StringIntoP(string current, string[] parts, int ptr) {
+        string joined = string.Concat(parts);
+        current = current ?? "";
+        int len = current.Length;
+        if (len == 0) {
+            if (ptr < 1) return (current, ptr, true);
+            return (new string(' ', ptr - 1) + joined, ptr + joined.Length, false);
+        }
+        if (ptr < 1 || ptr > len + 1) return (current, ptr, true);
+        int room = len - (ptr - 1);
+        bool over = joined.Length > room;
+        string put = over ? joined.Substring(0, room) : joined;
+        string res = current.Substring(0, ptr - 1) + put + current.Substring(ptr - 1 + put.Length);
+        return (res, ptr + put.Length, over);
+    }
+    public sealed class UnstringResult {
+        public string[] data, delim;
+        public int[] count;
+        public int ptr, used;
+        public bool over;
+    }
+    public static UnstringResult UnstringX(string src, string[] delims, bool[] alls, int receivers, int ptr) {
+        src = src ?? "";
+        var r = new UnstringResult();
+        r.data = new string[receivers];
+        r.delim = new string[receivers];
+        r.count = new int[receivers];
+        r.ptr = ptr;
+        if (ptr < 1 || ptr > src.Length) { r.over = true; return r; }
+        int pos = ptr - 1;
+        while (r.used < receivers && pos < src.Length) {
+            int best = -1, bi = -1;
+            for (int q = 0; q < delims.Length; q++) {
+                if (string.IsNullOrEmpty(delims[q])) continue;
+                int k = src.IndexOf(delims[q], pos, StringComparison.Ordinal);
+                if (k >= 0 && (best < 0 || k < best)) { best = k; bi = q; }
+            }
+            int i = r.used;
+            if (best < 0) {
+                r.data[i] = src.Substring(pos);
+                r.count[i] = r.data[i].Length;
+                r.delim[i] = "";
+                pos = src.Length;
+                r.used++;
+                break;
+            }
+            r.data[i] = src.Substring(pos, best - pos);
+            r.count[i] = r.data[i].Length;
+            r.delim[i] = delims[bi];
+            pos = best + delims[bi].Length;
+            if (alls[bi]) {
+                while (pos + delims[bi].Length <= src.Length &&
+                       string.CompareOrdinal(src, pos, delims[bi], 0, delims[bi].Length) == 0)
+                    pos += delims[bi].Length;
+            }
+            r.used++;
+        }
+        r.over = pos < src.Length;
+        r.ptr = pos + 1;
+        return r;
+    }
     public static string StringInto(string current, string[] parts) {
         string joined = string.Concat(parts);
         current = current ?? "";
         if (current.Length == 0) return joined;
         if (joined.Length >= current.Length) return joined.Substring(0, current.Length);
         return joined + current.Substring(joined.Length);
+    }
+    public static decimal Mod(decimal a, decimal b) => b == 0 ? 0 : a - b * Math.Floor(a / b);
+    public static void LoadParm(CobolRecord rec) {
+        string t = System.IO.File.Exists("parm.txt") ? System.IO.File.ReadAllText("parm.txt").Trim() : "";
+        int n = Math.Min(t.Length, rec.Buf.Length - 2);
+        rec.SetNum(0, 2, 0, true, "B", n);
+        rec.Set(2, n, t.Substring(0, n));
+    }
+    public static decimal Rnd(decimal v, int decDigits) => Math.Round(v, decDigits, MidpointRounding.AwayFromZero);
+    public static bool SizeErr(decimal v, int intDigits, int decDigits) {
+        decimal scale = 1;
+        for (int i = 0; i < decDigits; i++) scale *= 10;
+        decimal limit = 1;
+        for (int i = 0; i < intDigits + decDigits; i++) limit *= 10;
+        return Math.Truncate(Math.Abs(v) * scale) >= limit;
     }
     public static decimal Fit(decimal v, int intDigits, int decDigits) {
         decimal scale = 1;
