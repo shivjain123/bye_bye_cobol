@@ -1,6 +1,7 @@
 #cobol_go_away.py
 import re, os
 from cobol_runtime import RT_GOTO, RT_RECORD, RT_HELPERS, RT_NUMARRAY, RT_TEXTARRAY, RT_FILE as CSHARP_FILE_CLASS
+from cobol_cics import parse_bms, BMS_PATHS, cics_runtime
 
 PIC_CHARS = r"[A-Z0-9()$,+\-*/]+(?:\.[A-Z0-9()$,+\-*/]+)*"   # a PICTURE string; a period only counts when picture characters follow it
 
@@ -1236,6 +1237,144 @@ def strip_ident_area(code):
         out.append(ln)
     return '\n'.join(out)
 
+CICS_DECLS = {}     # C# declarations (one per BMS map) that this program's CICS statements need
+
+def cics_opts(body):
+    """The options of an EXEC CICS command: KEY(value) pairs and bare flags -> {KEY: value or None}."""
+    opts, i, n = {}, 0, len(body)
+    word = re.compile(r"\s*([A-Za-z][A-Za-z0-9-]*)\s*")
+    while i < n:
+        m = word.match(body, i)
+        if not m:
+            break
+        key, i = m.group(1).upper(), m.end()
+        if i < n and body[i] == '(':
+            depth, j = 0, i
+            while j < n:
+                ch = body[j]
+                if ch == "'":
+                    j = body.find("'", j + 1)
+                    if j < 0:
+                        j = n
+                        break
+                elif ch == '(':
+                    depth += 1
+                elif ch == ')':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            opts[key] = body[i + 1:j].strip()
+            i = j + 1
+        else:
+            opts[key] = None
+    return opts
+
+def cics_map_decl(mapset, mapname, byname):
+    """C# array of a BMS map's fields (screen position, attributes, symbolic-map offsets). Returns its name, or None."""
+    path = None
+    for d in BMS_PATHS:
+        for ext in (".bms", ".BMS", ""):
+            p = os.path.join(d, mapset + ext)
+            if os.path.isfile(p):
+                path = p
+                break
+        if path:
+            break
+    if not path:
+        return None
+    mp = parse_bms(path).get(mapname.upper())
+    if not mp:
+        return None
+    cdecl = "CICS_MAP_" + re.sub(r"\W", "_", mapname.upper())
+
+    def cs(s):
+        return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+    items = []
+    for fd in mp["fields"]:
+        nm, offs = fd["name"], []
+        for suf in ("O", "I", "L"):
+            fe = byname.get(nm + suf) if nm else None
+            offs.append(str(fe["offset"]) if fe else "-1")
+        items.append(f'        new CicsField({cs(nm)}, {fd["row"]}, {fd["col"]}, {fd["len"]}, {cs(",".join(fd["attrs"]))}, '
+                     f'{cs(fd["color"])}, {cs(fd["initial"])}, {offs[0]}, {offs[1]}, {offs[2]})')
+    CICS_DECLS[cdecl] = f"    public static CicsField[] {cdecl} = new CicsField[] {{\n" + ",\n".join(items) + "\n    };"
+    return cdecl
+
+def cics_stmt(stripped, fields):
+    """One EXEC CICS statement -> C# lines, or None when it is not supported yet (the caller then leaves a visible TODO)."""
+    m = re.match(r'EXEC\s+CICS\s+([A-Z]+)\b(.*?)\s*END-EXEC\.?$', stripped, re.IGNORECASE | re.DOTALL)
+    if not m:
+        return None
+    verb, o = m.group(1).upper(), cics_opts(m.group(2))
+    byname = {f['name']: f for f in fields}
+
+    def qname(arg):                                  # a COBOL name as written -> upper-case, qualifiers resolved
+        return drop_qualifiers(apply_qualifiers((arg or '').strip())).strip().upper()
+
+    def csname(arg):                                 # ... -> the C# name
+        return rewrite_subscripts(hyphens_to_underscores(drop_qualifiers(apply_qualifiers((arg or '').strip()))))
+
+    def sval(arg):                                   # an option value -> a C# string expression
+        a = (arg or '').strip()
+        if a[:1] in ("'", '"'):
+            return '"' + a[1:-1].replace('\\', '\\\\').replace('"', '\\"') + '"'
+        return f"CobolHelpers.CobolStr({csname(a)})"
+
+    def lit(arg):                                    # a quoted literal's text, else None
+        a = (arg or '').strip()
+        return a[1:-1] if len(a) >= 2 and a[0] in ("'", '"') and a[-1] == a[0] else None
+
+    def resp_lines(var):                             # store the response code (RESP2 = 0), or abend when there is no RESP
+        out = []
+        if o.get('RESP'):
+            out.append(store_stmt(o['RESP'], f"(decimal)({var})"))
+        else:
+            out.append(f"if ({var} != 0) Cics.Abend({var});")
+        if o.get('RESP2'):
+            out.append(store_stmt(o['RESP2'], "0M"))
+        return out
+
+    if verb == 'RETURN':
+        if o.get('TRANSID'):
+            comm = sval(o['COMMAREA']) if o.get('COMMAREA') else "null"
+            return [f"Cics.Return({sval(o['TRANSID'])}, {comm});"]
+        return ["Cics.Return(null, null);"]
+    if verb == 'XCTL' and o.get('PROGRAM'):
+        comm = sval(o['COMMAREA']) if o.get('COMMAREA') else "null"
+        return [f"Cics.Xctl({sval(o['PROGRAM'])}, {comm});"]
+    if verb == 'ASSIGN':
+        out = []
+        for k, v in o.items():
+            if k in ('APPLID', 'SYSID', 'USERID') and v:
+                out.append(f'{csname(v)} = Cics.Assign("{k}");')
+            else:
+                return None
+        return out or None
+    if verb == 'SEND' and 'TEXT' in o and o.get('FROM'):
+        return [f"Cics.SendText({sval(o['FROM'])}, {'true' if 'ERASE' in o else 'false'});"]
+    if verb in ('SEND', 'RECEIVE') and o.get('MAP'):
+        mapname, mapset = lit(o['MAP']), lit(o.get('MAPSET'))
+        if not mapname or not mapset:
+            return None
+        area = (o.get('FROM') if verb == 'SEND' else o.get('INTO')) or (mapname + ('O' if verb == 'SEND' else 'I'))
+        fa = byname.get(qname(area))
+        cdecl = cics_map_decl(mapset, mapname, byname) if fa else None
+        if not cdecl:
+            return None
+        rec = "REC_" + fa['root'].replace('-', '_')
+        if verb == 'SEND':
+            return [f"Cics.SendMap({rec}, {cdecl}, {'true' if 'ERASE' in o else 'false'});"]
+        return ["{", f"int _rc = Cics.ReceiveMap({rec}, {cdecl});"] + resp_lines("_rc") + ["}"]
+    if verb == 'READ' and o.get('DATASET') and o.get('INTO') and o.get('RIDFLD') and 'UPDATE' not in o:
+        into = csname(o['INTO'])
+        if re.sub(r'\[.*$', '', into).upper() not in LEN_MAP:
+            return None
+        return (["{", f"string _rd = Cics.Read({sval(o['DATASET'])}, {sval(o['RIDFLD'])}, out int _rs);",
+                 f"if (_rd != null) {into} = _rd;"] + resp_lines("_rs") + ["}"])
+    return None
+
 def translate_cobol_to_csharp(cobol_code, src_dir=None):
     global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP, OCCNUM_MAP, TEXTOCC_MAP
     cobol_code = expand_copybooks(cobol_code, src_dir)
@@ -1306,6 +1445,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     LEN_MAP = build_len_map(layout_fields)
     EDIT_MAP = build_edit_map(layout_fields)
     NUMBUF_MAP = build_numbuf_map(layout_fields)
+    CICS_DECLS.clear()
     TYPE_MAP.setdefault('RETURN_CODE', 'int')      # the RETURN-CODE special register: stores into it are cast to int
 
     csharp_vars = []
@@ -1945,6 +2085,13 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     val_norm = "CobolHelpers.CurrentDate()"
                 elif re.fullmatch(r'DFHRESP\s*\(\s*[A-Za-z0-9-]+\s*\)', val, re.IGNORECASE):
                     val_norm = cics_names(val)
+                elif re.fullmatch(r'FUNCTION\s+(?:UPPER|LOWER)-CASE\s*\(.*\)', val, re.IGNORECASE | re.DOTALL):
+                    fn_m = re.fullmatch(r'FUNCTION\s+(UPPER|LOWER)-CASE\s*\((.*)\)', val, re.IGNORECASE | re.DOTALL)
+                    fn_arg = build_display_expr(fn_m.group(2).strip())
+                    if not fn_arg:
+                        emit(f"            // TODO: {stripped}")
+                        continue
+                    val_norm = f"({fn_arg}).To{'Upper' if fn_m.group(1).upper() == 'UPPER' else 'Lower'}Invariant()"
                 elif re.match(r'FUNCTION\s', val, re.IGNORECASE):
                     emit(f"            // TODO: {stripped}")
                     continue
@@ -2343,6 +2490,12 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     emit(f"            {tgt} = {cast if info else ''}{val};")
                 continue
 
+            if re.match(r'EXEC\s+CICS\s', stripped, re.IGNORECASE):
+                cx = cics_stmt(stripped, layout_fields)
+                if cx is not None:
+                    for cx_line in cx:
+                        emit("            " + cx_line)
+                    continue
             # --- EXEC CICS RETURN / XCTL: the task ends here, control never falls into the next paragraph ---
             m_cx = re.match(r'EXEC\s+CICS\s+(RETURN|XCTL)\b(.*?)\s*END-EXEC\.?$', stripped, re.IGNORECASE)
             if m_cx:
@@ -2597,6 +2750,15 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     if 'ABCODE' not in declared_names and re.search(r"CALL\s+'CEE3ABD'", cobol_code, re.IGNORECASE):
         cics_lines.append('        public static int ABCODE = 0;')
         cics_decl.add('ABCODE')
+
+    cics_used = re.search(r'EXEC\s+CICS', cobol_code, re.IGNORECASE) is not None
+    if cics_used:
+        if 'EIBAID' not in declared_names and 'EIBAID' not in cics_decl:
+            cics_lines.append('        public static string EIBAID = " ";')
+            cics_decl.add('EIBAID')
+        if 'EIBCALEN' not in declared_names and 'EIBCALEN' not in cics_decl:
+            cics_lines.append('        public static int EIBCALEN = 0;')
+            cics_decl.add('EIBCALEN')
     uses_rc = re.search(r'(?<![\w-])RETURN-CODE(?![\w-])', cobol_code, re.IGNORECASE) is not None
     rc_expr = "RETURN_CODE" if uses_rc else "0"
     if uses_rc and 'RETURN_CODE' not in declared_names:
@@ -2607,7 +2769,21 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         csharp_code += "\n".join(cics_lines) + "\n\n"
 
     init_stmts += text_value_inits(layout_fields)
-    if init_stmts:
+    if CICS_DECLS:
+        csharp_code += "    // --- BMS maps (screen fields from the .bms files, with their symbolic-map offsets) ---\n"
+        csharp_code += "\n".join(CICS_DECLS.values()) + "\n\n"
+    if cics_used:
+        reset_lines, seen_r = [], set()
+        for f_r in layout_fields:
+            if f_r['level'] == 1:
+                if not (f_r['redefines'] and f_r['redefines'] in seen_r):
+                    reset_lines.append(f"Array.Fill(REC_{f_r['name'].replace('-', '_')}.Buf, ' ');")
+                seen_r.add(f_r['name'])
+        csharp_code += "    // --- a CICS task starts with fresh WORKING-STORAGE every time ---\n"
+        csharp_code += "    public static void InitStorage() {\n"
+        csharp_code += "\n".join("        " + s_r for s_r in reset_lines + init_stmts) + "\n"
+        csharp_code += "    }\n\n    static CobolProgram() { InitStorage(); }\n\n"
+    if init_stmts and not cics_used:
         csharp_code += "    // --- Initial values of COMP / COMP-3 fields (they live inside the record buffers) ---\n"
         csharp_code += "    static CobolProgram() {\n"
         csharp_code += "\n".join("        " + s for s in init_stmts) + "\n"
@@ -2658,7 +2834,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     csharp_code += "        }\n"
     csharp_code += "    }\n\n"
     csharp_code += "    public static void Main() {\n"
-    csharp_code += "        " + (f"CobolHelpers.LoadParm(REC_{proc_using}); " if proc_using else "") + "if (PARAS.Length > 0) Run(0, PARAS.Length - 1);\n"
+    if cics_used:
+        csharp_code += "        " + (f"CobolHelpers.LoadParm(REC_{proc_using}); " if proc_using else "") + "Cics.Drive(InitStorage, () => { if (PARAS.Length > 0) Run(0, PARAS.Length - 1); }, (a, l) => { EIBAID = a; EIBCALEN = l; });\n"
+    else:
+        csharp_code += "        " + (f"CobolHelpers.LoadParm(REC_{proc_using}); " if proc_using else "") + "if (PARAS.Length > 0) Run(0, PARAS.Length - 1);\n"
     csharp_code += "    }\n"
     csharp_code += "}\n\n"
     csharp_code += RT_GOTO
@@ -2668,6 +2847,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     if TEXTOCC_MAP:
         csharp_code += RT_TEXTARRAY
     csharp_code += RT_HELPERS
+    if cics_used:
+        csharp_code += cics_runtime()
     if files:
         csharp_code += CSHARP_FILE_CLASS
     return csharp_code
