@@ -4,4 +4,4 @@ EXIT CODE: 0
 MAIN START
 IN SUB
 
-  [XCTL to OTHER: that program is not loaded in this emulator yet]
+  [program OTHER is not in this build]

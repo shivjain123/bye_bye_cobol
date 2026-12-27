@@ -129,11 +129,18 @@ public sealed class CicsReturn : Exception {
     public CicsReturn(string trans, string comm) { Trans = trans; Comm = comm; }
 }
 
+public sealed class CicsXctl : Exception {
+    public readonly string Prog, Comm;
+    public CicsXctl(string prog, string comm) { Prog = prog; Comm = comm; }
+}
+
 public static class Cics {
     public static System.Collections.Generic.Dictionary<string, string> Files = new System.Collections.Generic.Dictionary<string, string>();
     static CicsField[] cur;
     static string[] shown, typed;
-    static bool pending, first = true;
+        static bool pending;
+    public static System.Collections.Generic.Dictionary<string, Action<string, string>> Programs = new System.Collections.Generic.Dictionary<string, Action<string, string>>();
+    public static System.Collections.Generic.Dictionary<string, string> Trans = new System.Collections.Generic.Dictionary<string, string>();
     static string pendAid = "'";
     static bool redirected = Console.IsInputRedirected;
 
@@ -303,9 +310,7 @@ public static class Cics {
     }
 
     public static void Xctl(string prog, string comm) {
-        Console.WriteLine();
-        Console.WriteLine("  [XCTL to " + prog.Trim() + ": that program is not loaded in this emulator yet]");
-        Environment.Exit(0);
+        throw new CicsXctl(prog.Trim().ToUpperInvariant(), comm ?? "");
     }
 
     public static void Abend(int resp) {
@@ -334,23 +339,32 @@ public static class Cics {
         return null;
     }
 
-    public static void Drive(Action init, Action run, Action<string, int> eib) {
-        string comm = "";
+    public static void Drive(string prog) {
+        string comm = "", aid = "'";
         while (true) {
-            init();
-            eib(first ? "'" : pendAid, first ? 0 : comm.Length);
-            first = false;
-            try { run(); return; }
+            if (!Programs.ContainsKey(prog)) {
+                Console.WriteLine();
+                Console.WriteLine("  [program " + prog + " is not in this build]");
+                return;
+            }
+            try { Programs[prog](aid, comm); return; }
+            catch (CicsXctl x) { prog = x.Prog; comm = x.Comm; }
             catch (CicsReturn r) {
                 if (r.Trans == null) return;
                 comm = r.Comm == null ? "" : r.Comm;
                 if (!TerminalRead()) return;
+                aid = pendAid;
+                string next;
+                if (Trans.TryGetValue(r.Trans, out next)) prog = next;
             }
         }
     }
 }
 """
 
+CICS_TRANSIDS = {"CC00": "COSGN00C", "CM00": "COMEN01C", "CA00": "COADM01C"}   # what CICS itself would have configured
+
 def cics_runtime():
     lines = "".join('        Files["%s"] = @"%s";\n' % (k, v) for k, v in CICS_FILES.items())
+    lines += "".join('        Trans["%s"] = "%s";\n' % (k, v) for k, v in CICS_TRANSIDS.items())
     return RT_CICS.replace("        //@CICSFILES@\n", lines)

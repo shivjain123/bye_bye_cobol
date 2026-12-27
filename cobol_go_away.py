@@ -406,6 +406,13 @@ def compute_layout(cobol_code):
 
     while stack:
         close(stack.pop())
+    owners, top = {}, None            # a REDEFINES may be longer than what it redefines: the buffer must fit the longest
+    for f in fields:
+        if f['level'] == 1:
+            top = owners.get(f['redefines'], f) if f['redefines'] else f
+            owners[f['name']] = top
+        if top:
+            top['buf'] = max(top.get('buf', 0), f['offset'] + f['size'])
     return fields
 
 
@@ -433,7 +440,7 @@ def emit_record_buffers(fields):
         if f['redefines'] and f['redefines'] in seen:
             out += f"    public static CobolRecord REC_{cs} = REC_{f['redefines'].replace('-', '_')};\n"
         else:
-            out += f"    public static CobolRecord REC_{cs} = new CobolRecord({f['size']});\n"
+            out += f"    public static CobolRecord REC_{cs} = new CobolRecord({max(f['size'], f.get('buf', 0))});\n"
         seen.add(f['name'])
     return out + "\n"
 
@@ -949,6 +956,7 @@ def convert_cond(cond):
         return f"{l} {op} {r}"
     c = re.sub(r'\b([A-Za-z]\w*)\s*(==|!=|NOT\s*={1,2})\s*([A-Za-z]\w*)\b', _mixed, c)
     c = rewrite_subscripts(c)
+    c = re.sub(r'\b([A-Z]\w*\[[^\]]*\])\s*\(\s*(\d+)\s*:\s*(\d+)\s*\)', r'CobolHelpers.Slice(\1, \2, \3)', c)
     c = re.sub(r'\x01(\d+)\x01', lambda m: lits[int(m.group(1))], c)   # put the quoted text back
     return normalize_strings(c)
 
@@ -964,7 +972,10 @@ def text_value_inits(fields):
         is_text = pic is None or 'X' in pic.upper() or 'A' in pic.upper() or is_edited_pic(pic)
         if not is_text:
             if f['name'] == 'FILLER':
-                COPY_WARNINGS.append(f"numeric VALUE {v} on a FILLER is not set yet")
+                if v.isdigit() and not f['usage'] and not f['in_occurs']:
+                    out.append(f'REC_{f["root"].replace("-", "_")}.Set({f["offset"]}, {f["size"]}, "{v.zfill(f["size"])[-f["size"]:]}");')
+                else:
+                    COPY_WARNINGS.append(f"numeric VALUE {v} on a FILLER is not set yet")
             continue
         if pic is None or (f['in_occurs'] and f['name'].replace('-', '_').upper() not in TEXTOCC_MAP):
             COPY_WARNINGS.append(f"VALUE {v} on {f['name']} (group or OCCURS) is not in the buffer yet")
@@ -1231,9 +1242,13 @@ def strip_ident_area(code):
     """Fixed-format columns 73-80 are an identification area the compiler ignores: cut it off."""
     out = []
     for ln in code.split('\n'):
+        if len(ln) > 6 and ln[6] in '*/' and (ln[:6].strip() == '' or ln[:6].isdigit()):
+            continue                    # comment line: gone before anything can mistake it for code
         if (72 < len(ln) <= 80 and ln[71] == ' ' and ' ' not in ln[72:].strip()
                 and (ln[:6].strip() == '' or ln[:6].isdigit()) and ln[6:7] not in ('*', '/')):
             ln = ln[:72].rstrip()
+        if ln[:6].isdigit() and not ln[6:].strip():
+            ln = ''                     # a line holding only its sequence number is blank
         out.append(ln)
     return '\n'.join(out)
 
@@ -1304,7 +1319,7 @@ def cics_map_decl(mapset, mapname, byname):
 
 def cics_stmt(stripped, fields):
     """One EXEC CICS statement -> C# lines, or None when it is not supported yet (the caller then leaves a visible TODO)."""
-    m = re.match(r'EXEC\s+CICS\s+([A-Z]+)\b(.*?)\s*END-EXEC\.?$', stripped, re.IGNORECASE | re.DOTALL)
+    m = re.match(r'EXEC\s+CICS\s+([A-Z]+)\b(.*?)\s*END-EXEC[\s.]*$', stripped, re.IGNORECASE | re.DOTALL)
     if not m:
         return None
     verb, o = m.group(1).upper(), cics_opts(m.group(2))
@@ -1363,7 +1378,7 @@ def cics_stmt(stripped, fields):
         cdecl = cics_map_decl(mapset, mapname, byname) if fa else None
         if not cdecl:
             return None
-        rec = "REC_" + fa['root'].replace('-', '_')
+        rec = "REC_" + fa['root'].replace('-', '_') # type: ignore
         if verb == 'SEND':
             return [f"Cics.SendMap({rec}, {cdecl}, {'true' if 'ERASE' in o else 'false'});"]
         return ["{", f"int _rc = Cics.ReceiveMap({rec}, {cdecl});"] + resp_lines("_rc") + ["}"]
@@ -1375,8 +1390,9 @@ def cics_stmt(stripped, fields):
                  f"if (_rd != null) {into} = _rd;"] + resp_lines("_rs") + ["}"])
     return None
 
-def translate_cobol_to_csharp(cobol_code, src_dir=None):
+def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None):
     global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP, OCCNUM_MAP, TEXTOCC_MAP
+    TYPE_MAP.clear(); COND88.clear()      # nothing leaks from one program into the next
     cobol_code = expand_copybooks(cobol_code, src_dir)
     cobol_code = strip_ident_area(cobol_code)
     cobol_code = convert_hex_literals(cobol_code)
@@ -1436,6 +1452,9 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     lines = split_search_clauses(lines)
     lines = mark_size_errors(lines)
     layout_fields = compute_layout(cobol_code)
+    for f in layout_fields:
+        if f['name'] == 'DFHCOMMAREA' and f['level'] == 1:
+            f['size'] = max(f['size'], 32767)
     prop_map = PROP_MAP = build_prop_map(layout_fields)
     OCCNUM_MAP = build_occnum_map(layout_fields)
     TEXTOCC_MAP = build_textocc_map(layout_fields)
@@ -1509,6 +1528,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
 
         if current_section == "PROCEDURE" and not stripped.upper().startswith("EXEC"):
             stripped = drop_qualifiers(apply_qualifiers(stripped))
+            def _lenof(m):
+                f_l = next((f for f in layout_fields if f['name'] == m.group(1).upper()), None)
+                return str(f_l['one']) if f_l else m.group(0)
+            stripped = re.sub(r'(?<![\w-])LENGTH\s+OF\s+([A-Z][A-Z0-9-]*)(?![\w-])', _lenof, stripped, flags=re.IGNORECASE)
 
         upper = stripped.upper()
 
@@ -1740,7 +1763,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                 loop_counter[0] += 1
                 srch = {'k': loop_counter[0], 'ok': s_ok, 'all': s_all, 'idx': s_idx, 'extra': s_extra,
                         'n': tbl['occurs'] if s_ok else 0, 'conds': [], 'open': False,
-                        'rd': len(read_stack), 'ev': len(eval_stack), 'para': current_para} #type: ignore
+                        'rd': len(read_stack), 'ev': len(eval_stack), 'para': current_para} # type: ignore
                 if s_ok:
                     if s_all:
                         s_msg = "SEARCH ALL is done as a scan from the first element: same answer as the binary search on a sorted table, but unsorted tables or duplicate keys can differ"
@@ -2087,7 +2110,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
                     val_norm = cics_names(val)
                 elif re.fullmatch(r'FUNCTION\s+(?:UPPER|LOWER)-CASE\s*\(.*\)', val, re.IGNORECASE | re.DOTALL):
                     fn_m = re.fullmatch(r'FUNCTION\s+(UPPER|LOWER)-CASE\s*\((.*)\)', val, re.IGNORECASE | re.DOTALL)
-                    fn_arg = build_display_expr(fn_m.group(2).strip())
+                    fn_arg = build_display_expr(fn_m.group(2).strip()) # type: ignore
                     if not fn_arg:
                         emit(f"            // TODO: {stripped}")
                         continue
@@ -2714,10 +2737,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         roots = ', '.join(o['root'] for o in DUP_PLAN[nm])
         why = "it is used without OF qualification" if nm in DUP_BARE else "an OF qualifier did not pick exactly one declaration"
         COPY_WARNINGS.append(f"field {nm} is declared {len(DUP_PLAN[nm])} times (in {roots}); {why}, so the first declaration is used")
-    csharp_code = "#nullable disable\n"
-    csharp_code += "#pragma warning disable CS0162, IL2026, IL3050, CS0252\n"
-    csharp_code += "using System;\n\n"
-    csharp_code += "public class CobolProgram {\n"
+    cls = "P_" + re.sub(r'\W', '_', prog) if re.search(r'EXEC\s+CICS', cobol_code, re.IGNORECASE) else "CobolProgram"
+    csharp_code = "public class " + cls + " {\n"
     layout = layout_fields
     csharp_code += format_layout(layout)
     csharp_code += emit_record_buffers(layout)
@@ -2782,7 +2803,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
         csharp_code += "    // --- a CICS task starts with fresh WORKING-STORAGE every time ---\n"
         csharp_code += "    public static void InitStorage() {\n"
         csharp_code += "\n".join("        " + s_r for s_r in reset_lines + init_stmts) + "\n"
-        csharp_code += "    }\n\n    static CobolProgram() { InitStorage(); }\n\n"
+        csharp_code += "    }\n\n    static " + cls + "() { InitStorage(); }\n\n"
     if init_stmts and not cics_used:
         csharp_code += "    // --- Initial values of COMP / COMP-3 fields (they live inside the record buffers) ---\n"
         csharp_code += "    static CobolProgram() {\n"
@@ -2833,34 +2854,57 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None):
     csharp_code += "            }\n"
     csharp_code += "        }\n"
     csharp_code += "    }\n\n"
-    csharp_code += "    public static void Main() {\n"
     if cics_used:
-        csharp_code += "        " + (f"CobolHelpers.LoadParm(REC_{proc_using}); " if proc_using else "") + "Cics.Drive(InitStorage, () => { if (PARAS.Length > 0) Run(0, PARAS.Length - 1); }, (a, l) => { EIBAID = a; EIBCALEN = l; });\n"
+        csharp_code += "    public static void Start(string aid, string comm) {\n"
+        csharp_code += "        InitStorage();\n        EIBAID = aid;\n        EIBCALEN = comm.Length;\n"
+        if any(f['name'] == 'DFHCOMMAREA' and f['level'] == 1 for f in layout_fields):
+            csharp_code += "        REC_DFHCOMMAREA.Set(0, comm.Length, comm);\n"
+        csharp_code += "        if (PARAS.Length > 0) Run(0, PARAS.Length - 1);\n"
+        csharp_code += "    }\n"
     else:
+        csharp_code += "    public static void Main() {\n"
         csharp_code += "        " + (f"CobolHelpers.LoadParm(REC_{proc_using}); " if proc_using else "") + "if (PARAS.Length > 0) Run(0, PARAS.Length - 1);\n"
-    csharp_code += "    }\n"
+        csharp_code += "    }\n"
     csharp_code += "}\n\n"
-    csharp_code += RT_GOTO
-    csharp_code += RT_RECORD
-    if OCCNUM_MAP:
-        csharp_code += RT_NUMARRAY
-    if TEXTOCC_MAP:
-        csharp_code += RT_TEXTARRAY
-    csharp_code += RT_HELPERS
-    if cics_used:
-        csharp_code += cics_runtime()
-    if files:
-        csharp_code += CSHARP_FILE_CLASS
-    return csharp_code
+    unit = {'name': prog, 'cls': cls, 'code': csharp_code, 'cics': cics_used,
+            'num': bool(OCCNUM_MAP), 'text': bool(TEXTOCC_MAP), 'files': bool(files)}
+    if units is not None:
+        units.append(unit)
+        return csharp_code
+    return link_units([unit])
+
+def link_units(units):
+    """One Hello.cs: every program class, then each runtime block once."""
+    out = "#nullable disable\n#pragma warning disable CS0162, IL2026, IL3050, CS0252\nusing System;\n\n"
+    out += "".join(u['code'] for u in units)
+    cics = [u for u in units if u['cics']]
+    if cics:
+        out += "public static class CicsMain {\n    public static void Main() {\n"
+        out += "".join(f'        Cics.Programs["{u["name"]}"] = {u["cls"]}.Start;\n' for u in cics)
+        out += f'        Cics.Drive("{cics[0]["name"]}");\n    }}\n}}\n\n'
+    out += RT_GOTO + RT_RECORD
+    if any(u['num'] for u in units):
+        out += RT_NUMARRAY
+    if any(u['text'] for u in units):
+        out += RT_TEXTARRAY
+    out += RT_HELPERS
+    if cics:
+        out += cics_runtime()
+    if any(u['files'] for u in units):
+        out += CSHARP_FILE_CLASS
+    return out
 
 if __name__ == "__main__":
     try:
         import sys
-        src_name = sys.argv[1] if len(sys.argv) > 1 else "hello.cbl"
-        with open(src_name, "r") as f:
-            cobol_source = f.read()
-        print("--- TRANSLATING COBOL TO C# ---\n")
-        csharp_output = translate_cobol_to_csharp(cobol_source, os.path.dirname(os.path.abspath(src_name)))
+        units = []
+        for src_name in sys.argv[1:] or ["hello.cbl"]:
+            with open(src_name, "r") as f:
+                cobol_source = f.read()
+            print("--- TRANSLATING " + src_name + " ---\n")
+            prog = os.path.splitext(os.path.basename(src_name))[0].upper()
+            translate_cobol_to_csharp(cobol_source, os.path.dirname(os.path.abspath(src_name)), prog, units)
+        csharp_output = link_units(units)
         with open("Hello.cs", "w") as f:
             f.write(csharp_output)
         print(csharp_output)

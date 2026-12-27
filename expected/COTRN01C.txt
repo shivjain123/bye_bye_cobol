@@ -4,4 +4,4 @@ WARNING: copybook DFHBMSCA not found, so its fields are undeclared (searched the
 EXIT CODE: 0
 ----- output -----
 
-  [XCTL to COSGN00C: that program is not loaded in this emulator yet]
+  [program COSGN00C is not in this build]
