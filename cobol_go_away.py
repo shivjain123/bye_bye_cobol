@@ -369,6 +369,7 @@ def compute_layout(cobol_code):
             'pic': pic.group(1) if pic else None,
             'usage': usage.group(1).upper() if usage else None,
             'sign_clause': bool(re.search(r'\bSIGN\b', rest, re.IGNORECASE)),
+            'just': bool(re.search(r'(?<![\w-])JUST(?:IFIED)?(?![\w-])', rest, re.IGNORECASE)),
         }
 
         while stack and stack[-1]['level'] >= level:
@@ -451,6 +452,7 @@ TYPE_MAP = {}
 COND88 = {}
 LEN_MAP = {}   # text field/group name -> size in bytes (used to fill figurative constants)
 EDIT_MAP = {}   # numeric-edited field name -> its expanded picture
+JUST_MAP = {}   # JUSTIFIED RIGHT fields: name -> size
 TRIM_ALL_SPACES = ""   # what FUNCTION TRIM gives for an all-space argument: "" (zero length) or " " (one space, which some compilers do)
 COPY_PATHS = [        # where COPY looks, after the folder of the .cbl file itself
     ".",
@@ -1462,6 +1464,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
     INIT_MAP = build_init_map(layout_fields)
     NUM_MAP = build_num_map(layout_fields)
     LEN_MAP = build_len_map(layout_fields)
+    JUST_MAP.clear(); JUST_MAP.update({f['name'].replace('-', '_'): f['size'] for f in layout_fields if f['just'] and not f['in_occurs']})
     EDIT_MAP = build_edit_map(layout_fields)
     NUMBUF_MAP = build_numbuf_map(layout_fields)
     CICS_DECLS.clear()
@@ -2150,6 +2153,11 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                     tb = re.sub(r'\[.*$', '', tgt).upper()
                     if fig_ch and '[' in tgt and tb in TEXTOCC_MAP:     # MOVE SPACES / ZEROS ... TO a text table element
                         emit(f"            {tgt} = new string({fig_ch}, {TEXTOCC_MAP[tb][4]});")
+                        continue
+                    if tgt.upper() in JUST_MAP:                  # JUSTIFIED RIGHT: keep the right end, pad on the left
+                        n_j = JUST_MAP[tgt.upper()]
+                        src_j = f"CobolHelpers.FmtNum({val_norm}, {src_num[0]}, {src_num[1]})" if src_num else f"CobolHelpers.CobolStr({val_norm})"
+                        emit(f"            {tgt} = new string({fig_ch}, {n_j});" if fig_ch else f"            {tgt} = CobolHelpers.Justify({src_j}, {n_j});")
                         continue
                     ed_pic = EDIT_MAP.get(tgt.upper())
                     if ed_pic:                                  # numeric-edited target: format the number through the picture

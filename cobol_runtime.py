@@ -110,6 +110,7 @@ RT_RECORD = r"""public sealed class CobolRecord {
 """
 
 RT_HELPERS = r"""public static class CobolHelpers {
+    public static string Justify(string s, int n) => s.Length >= n ? s.Substring(s.Length - n) : s.PadLeft(n);
     public static string CobolStr(object o) => o == null ? "" : o.ToString();
     public static string Edit(decimal v, string pic) {
         pic = (pic ?? "").ToUpperInvariant();
