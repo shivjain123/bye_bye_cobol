@@ -1,7 +1,7 @@
 #cobol_go_away.py
 import re, os
 from cobol_runtime import RT_GOTO, RT_RECORD, RT_HELPERS, RT_NUMARRAY, RT_TEXTARRAY, RT_FILE as CSHARP_FILE_CLASS
-from cobol_cics import parse_bms, BMS_PATHS, cics_runtime
+from cobol_cics import parse_bms, BMS_PATHS, cics_runtime, find_mapset
 
 PIC_CHARS = r"[A-Z0-9()$,+\-*/]+(?:\.[A-Z0-9()$,+\-*/]+)*"   # a PICTURE string; a period only counts when picture characters follow it
 
@@ -723,7 +723,7 @@ def expand_copybooks(code, src_dir=None, depth=0):
             continue
         text = ln[7:] if (len(ln) > 7 and ln[:6].strip().isdigit()) else ln
         stripped = text.strip()
-        m = re.fullmatch(r'COPY\s+([A-Z0-9-]+)(\s+(?:OF|IN)\s+[A-Z0-9-]+)?(\s+REPLACING\b.*?)?\s*\.',
+        m = re.fullmatch(r'COPY\s+[\'"]?([A-Z0-9-]+)[\'"]?(\s+(?:OF|IN)\s+[A-Z0-9-]+)?(\s+REPLACING\b.*?)?\s*\.?',
                          stripped, re.IGNORECASE)
         if not m:
             if re.match(r'COPY\s', stripped, re.IGNORECASE):
@@ -960,7 +960,20 @@ def convert_cond(cond):
     c = rewrite_subscripts(c)
     c = re.sub(r'\b([A-Z]\w*\[[^\]]*\])\s*\(\s*(\d+)\s*:\s*(\d+)\s*\)', r'CobolHelpers.Slice(\1, \2, \3)', c)
     c = re.sub(r'\x01(\d+)\x01', lambda m: lits[int(m.group(1))], c)   # put the quoted text back
-    return normalize_strings(c)
+    c = normalize_strings(c)
+    def _numtext(m):                    # number field vs text: compare its raw characters
+        nm, op, lit = m.groups()
+        nb = NUMBUF_MAP.get(nm.upper())
+        if not nb or nb[5] != "D":
+            return m.group(0)
+        lit = lit * nb[2] if lit in (r'\0', r'\u00FF') else lit.ljust(nb[2])
+        return f'REC_{nb[0]}.Get({nb[1]}, {nb[2]}) {op} "{lit}"'
+    c = re.sub(r'\b([A-Za-z]\w*)\s*(==|!=)\s*"([^"]*)"', _numtext, c)
+    def _textzero(m):                   # text field vs ZEROES: all '0' characters
+        nm, op = m.groups()
+        n = LEN_MAP.get(nm.upper())
+        return f'{nm} {op} "{"0" * n}"' if n and nm.upper() not in NUMBUF_MAP else m.group(0)
+    return re.sub(r'\b([A-Za-z]\w*)\s*(==|!=)\s*0(?![\w.])', _textzero, c)
 
 LINE_SEQ_TRIM = True   # LINE SEQUENTIAL writes drop trailing spaces (GnuCOBOL default). Compilers differ.
 
@@ -1372,7 +1385,13 @@ def cics_stmt(stripped, fields):
     if verb == 'SEND' and 'TEXT' in o and o.get('FROM'):
         return [f"Cics.SendText({sval(o['FROM'])}, {'true' if 'ERASE' in o else 'false'});"]
     if verb in ('SEND', 'RECEIVE') and o.get('MAP'):
-        mapname, mapset = lit(o['MAP']), lit(o.get('MAPSET'))
+        def const(arg):                              # a map name held in a field with a VALUE
+            f_c = byname.get(qname(arg))
+            v_c = f_c['value'] if f_c else None
+            return v_c[1:-1].strip() if v_c and v_c[0] in "'\"" else None
+        area_n = qname(o.get('FROM') if verb == 'SEND' else o.get('INTO'))
+        mapname = lit(o['MAP']) or const(o['MAP']) or area_n[:-1]
+        mapset = lit(o.get('MAPSET')) or const(o.get('MAPSET')) or find_mapset(mapname)
         if not mapname or not mapset:
             return None
         area = (o.get('FROM') if verb == 'SEND' else o.get('INTO')) or (mapname + ('O' if verb == 'SEND' else 'I'))
@@ -1528,6 +1547,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
         size_err = False
         if stripped.startswith('@SE '):
             size_err, stripped = True, stripped[4:]
+        stripped = re.sub(r'(?:\s*\.)+$', '.', stripped)
 
         if current_section == "PROCEDURE" and not stripped.upper().startswith("EXEC"):
             stripped = drop_qualifiers(apply_qualifiers(stripped))
@@ -1535,6 +1555,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                 f_l = next((f for f in layout_fields if f['name'] == m.group(1).upper()), None)
                 return str(f_l['one']) if f_l else m.group(0)
             stripped = re.sub(r'(?<![\w-])LENGTH\s+OF\s+([A-Z][A-Z0-9-]*)(?![\w-])', _lenof, stripped, flags=re.IGNORECASE)
+            stripped = re.sub(r'([A-Za-z0-9])\s*\(([^()\'"]*:[^()\'"]*)\)',
+            lambda m: m.group(1) + '(' + re.sub(r'\s*([+:])\s*', r'\1', m.group(2).strip()) + ')', stripped)
 
         upper = stripped.upper()
 
@@ -1577,7 +1599,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                 cs_name = m88.group(1).replace('-', '_')
                 if cs_name not in declared_names:
                     declared_names.add(cs_name)
-                    vals = re.findall(r"'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?", m88.group(2))
+                    vals = [v if v[0] in "'\"-0123456789" else replace_figurative_constants(v) for v in re.findall(r"'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?|(?<![\w-])(?:SPACES?|LOW-VALUES?|HIGH-VALUES?|ZERO(?:E?S)?)(?![\w-])", m88.group(2), re.IGNORECASE)]
                     if last_data_name and vals and 'THRU' not in m88.group(2).upper():
                         tests = " || ".join(f"{last_data_name} == {normalize_strings(v)}" for v in vals)
                         tests = pad_text_compares(tests)

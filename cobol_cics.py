@@ -14,7 +14,10 @@ CICS_FILES = {      # CICS dataset name -> data file on disk (a record is found 
     "CUSTDAT": _DATA + r"\custdata.txt",
     "CCXREF": _DATA + r"\cardxref.txt",
     "TRANSACT": "tranfile.txt",
+    "CXACAIX": _DATA + r"\cardxref.txt",
 }
+
+CICS_KEY_AT = {"CXACAIX": 25}   # datasets whose search key is not at the start of the record
 
 def bms_operands(text):
     """Split a BMS operand field at commas (not inside quotes or brackets); the first blank ends it (the rest is a comment)."""
@@ -110,6 +113,14 @@ def parse_bms(path):
     _BMS_CACHE[path] = maps
     return maps
 
+def find_mapset(mapname):
+    for d in BMS_PATHS:
+        if os.path.isdir(d):
+            for f in sorted(os.listdir(d)):
+                if f.lower().endswith(".bms") and mapname.upper() in parse_bms(os.path.join(d, f)):
+                    return os.path.splitext(f)[0]
+    return None
+
 RT_CICS = r"""public sealed class CicsField {
     public string Name, Attr, Color, Initial;
     public int Row, Col, Len, OffO, OffI, OffL;
@@ -136,6 +147,7 @@ public sealed class CicsXctl : Exception {
 
 public static class Cics {
     public static System.Collections.Generic.Dictionary<string, string> Files = new System.Collections.Generic.Dictionary<string, string>();
+    public static System.Collections.Generic.Dictionary<string, int> KeyAt = new System.Collections.Generic.Dictionary<string, int>();
     static CicsField[] cur;
     static string[] shown, typed;
         static bool pending;
@@ -334,7 +346,7 @@ public static class Cics {
         if (!System.IO.File.Exists(path)) { resp = 19; return null; }
         int kl = rid.Length;
         foreach (string ln in System.IO.File.ReadLines(path, System.Text.Encoding.Latin1))
-            if (ln.PadRight(kl).Substring(0, kl) == rid) return ln;
+            if (ln.PadRight(KeyAt.GetValueOrDefault(ds.Trim().ToUpperInvariant()) + kl).Substring(KeyAt.GetValueOrDefault(ds.Trim().ToUpperInvariant()), kl) == rid) return ln;
         resp = 13;
         return null;
     }
@@ -362,9 +374,10 @@ public static class Cics {
 }
 """
 
-CICS_TRANSIDS = {"CC00": "COSGN00C", "CM00": "COMEN01C", "CA00": "COADM01C"}   # what CICS itself would have configured
+CICS_TRANSIDS = {"CC00": "COSGN00C", "CM00": "COMEN01C", "CA00": "COADM01C", "CAVW": "COACTVWC"}   # what CICS itself would have configured
 
 def cics_runtime():
     lines = "".join('        Files["%s"] = @"%s";\n' % (k, v) for k, v in CICS_FILES.items())
     lines += "".join('        Trans["%s"] = "%s";\n' % (k, v) for k, v in CICS_TRANSIDS.items())
+    lines += "".join('        KeyAt["%s"] = %d;\n' % kv for kv in CICS_KEY_AT.items())
     return RT_CICS.replace("        //@CICSFILES@\n", lines)
