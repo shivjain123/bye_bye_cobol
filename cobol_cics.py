@@ -205,6 +205,7 @@ public static class Cics {
         }
         for (int i = 0; i < f.Length; i++) {
             CicsField x = f[i];
+            if (x.Name.Length == 0 && x.Initial.Length == 0) continue;   // no name, no text: sends no characters, so it erases nothing
             string t = x.Initial;
             if (x.OffO >= 0) {
                 string d = rec.Get(x.OffO, x.Len);
