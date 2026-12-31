@@ -150,7 +150,8 @@ public static class Cics {
     public static System.Collections.Generic.Dictionary<string, int> KeyAt = new System.Collections.Generic.Dictionary<string, int>();
     static CicsField[] cur;
     static string[] shown, typed;
-        static bool pending;
+    static bool pending;
+    static bool[] open, mdt;   // may the user type here / does the field send its value back
     public static System.Collections.Generic.Dictionary<string, Action<string, string>> Programs = new System.Collections.Generic.Dictionary<string, Action<string, string>>();
     public static System.Collections.Generic.Dictionary<string, string> Trans = new System.Collections.Generic.Dictionary<string, string>();
     static string pendAid = "'";
@@ -196,6 +197,8 @@ public static class Cics {
         cur = f;
         shown = new string[f.Length];
         typed = new string[f.Length];
+        open = new bool[f.Length];
+        mdt = new bool[f.Length];
         var g = new char[24][];
         var c = new ConsoleColor[24][];
         for (int r = 0; r < 24; r++) {
@@ -214,10 +217,18 @@ public static class Cics {
             t = t.Replace('\0', ' ');
             t = (t + new string(' ', x.Len)).Substring(0, x.Len);
             shown[i] = t;
+            char a = x.OffL >= 0 ? rec.Buf[x.OffL + 2] : '\0';
+            bool prot = "-/Y%018".IndexOf(a) >= 0, unprot = "AHI&J<(".IndexOf(a) >= 0;
+            open[i] = x.Name.Length > 0 && x.OffI >= 0 && !prot && (unprot || x.Has("UNPROT"));
+            mdt[i] = x.OffL >= 0 && (prot || unprot) ? "/AIJ(1".IndexOf(a) >= 0 : x.Has("FSET");
             string disp = t;
             if (x.Has("DRK")) disp = new string(' ', x.Len);
-            else if (x.Has("UNPROT") && t.Trim().Length == 0) disp = new string('_', x.Len);
+            else if (open[i] && t.Trim().Length == 0) disp = new string('_', x.Len);
             ConsoleColor cc = Col(x.Color);
+            if (x.OffL >= 0) {
+                int h = "1234567".IndexOf(rec.Buf[x.OffL + 3]);
+                if (h >= 0) cc = Col(new[] { "BLUE", "RED", "PINK", "GREEN", "TURQUOISE", "YELLOW", "NEUTRAL" }[h]);
+            }
             int r0 = x.Row - 1;
             if (r0 < 0 || r0 >= 24) continue;
             for (int k = 0; k < x.Len; k++) {
@@ -280,13 +291,14 @@ public static class Cics {
         if (cur != null) {
             for (int i = 0; i < cur.Length; i++) {
                 CicsField x = cur[i];
-                if (!x.Input) continue;
-                Console.Write("  " + Label(x) + " [" + x.Len + "] > ");
+                string old = (shown[i] ?? "").TrimEnd(' ', '_', '\0');
+                if (!open[i]) { if (mdt[i] && x.OffI >= 0 && old.Length > 0) typed[i] = old; continue; }
+                Console.Write("  " + Label(x) + " [" + x.Len + "]" + (old.Length > 0 && !x.Has("DRK") ? " (" + old + ")" : "") + " > ");
                 string v = x.Has("DRK") ? ReadHidden() : Console.ReadLine();
                 if (v == null) { Console.WriteLine(); return false; }
                 if (redirected) Console.WriteLine(x.Has("DRK") ? new string('*', v.Length) : v);
                 if (v.Length > x.Len) v = v.Substring(0, x.Len);
-                if (v.Length == 0 && x.Has("FSET")) v = shown[i].TrimEnd(' ', '_', '\0');
+                if (v.Length == 0 && mdt[i]) v = old;
                 typed[i] = v.Length == 0 ? null : v;
             }
         }

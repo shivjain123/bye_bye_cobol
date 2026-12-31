@@ -479,7 +479,7 @@ FILE_MAP = {          # ASSIGN TO name -> the real data file on disk
     "CUSTFILE": r"C:\Users\shiv jain\Coding_Projects\aws-mainframe-modernization-carddemo\app\data\ASCII\custdata.txt",
 }
 BINARY_TRUNCATE = True   # COMP / BINARY fields cut extra high digits down to the PIC size on every store (IBM's TRUNC(STD), GnuCOBOL's default). False lets the full binary range through (IBM's TRUNC(BIN)). Compilers differ, so it's a switch. COMP-5 is always native binary and never cut.
-BUILTIN_COPYBOOKS = {"DFHAID"}   # emulated by the translator itself (attention keys): never pasted in
+BUILTIN_COPYBOOKS = {"DFHAID", "DFHBMSCA"}   # emulated by the translator itself (attention keys): never pasted in
 DFHRESP_VALUES = {   # CICS response codes (EIBRESP values)
     'NORMAL': 0, 'ERROR': 1, 'EOF': 4, 'NOTFND': 13, 'DUPREC': 14, 'DUPKEY': 15, 'INVREQ': 16,
     'IOERR': 17, 'NOSPACE': 18, 'NOTOPEN': 19, 'ENDFILE': 20, 'ILLOGIC': 21, 'LENGERR': 22,
@@ -490,6 +490,9 @@ AID_CHARS = {'DFHENTER': "'", 'DFHCLEAR': '_', 'DFHPA1': '%', 'DFHPA2': '>', 'DF
 for _i, _ch in enumerate("123456789:#@ABCDEFGHI", 1):
     AID_CHARS[f'DFHPF{_i}'] = _ch
 AID_CHARS.update({'DFHPF22': '\u00A2', 'DFHPF23': '.', 'DFHPF24': '<'})
+AID_CHARS.update({'DFHBMPRO': '-', 'DFHBMPRF': '/', 'DFHBMASK': '0', 'DFHBMASF': '1', 'DFHBMASB': '8', 'DFHBMUNP': ' ',
+                  'DFHBMUNN': '&', 'DFHBMBRY': 'H', 'DFHBMDAR': '<', 'DFHBMFSE': 'A', 'DFHBLUE': '1', 'DFHRED': '2',
+                  'DFHPINK': '3', 'DFHGREEN': '4', 'DFHTURQ': '5', 'DFHYELLO': '6', 'DFHNEUTR': '7'})   # DFHBMSCA
 SIGN_STYLE = "leading"   # how DISPLAY shows a signed number: "leading" (+005 / -005) or "overpunch" (IBM style: sign folded into the last digit)
 FIGURATIVE = {   # figurative constant -> the C# char it repeats
     'SPACE': "' '", 'SPACES': "' '", 'ZERO': "'0'", 'ZEROS': "'0'", 'ZEROES': "'0'",
@@ -2965,4 +2968,4 @@ if __name__ == "__main__":
         for w in COPY_WARNINGS:
             print("WARNING: " + w)
     except FileNotFoundError:
-        print("Error: Could not find hello.cbl")
+        print("Error: Could not find abc.cbl")
