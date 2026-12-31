@@ -1,5 +1,4 @@
---- 1 statement(s) not translated (search Hello.cs for TODO) ---
-// TODO (not translated): EXEC CICS READ DATASET   (WS-TRANSACT-FILE) INTO      (TRAN-RECORD) LENGTH    (LENGTH OF TRAN-RECORD) RIDFLD    (TRAN-ID) KEYLENGTH (LENGTH OF TRAN-ID) UPDATE RESP      (WS-RESP-CD) RESP2     (WS-REAS-CD) END-EXEC.
+--- 0 statement(s) not translated (search Hello.cs for TODO) ---
 WARNING: copybook DFHBMSCA not found, so its fields are undeclared (searched the .cbl folder and COPY_PATHS)
 EXIT CODE: 0
 ----- output -----

@@ -340,10 +340,40 @@ public static class Cics {
         return "";
     }
 
+    static System.Collections.Generic.Dictionary<string, string> held = new System.Collections.Generic.Dictionary<string, string>();
+    static System.Collections.Generic.Dictionary<string, string> undo = new System.Collections.Generic.Dictionary<string, string>();
+    static string Copy(string path) => System.IO.Path.GetFileName(path) + ".cics.new";
+    static string Live(string path) => System.IO.File.Exists(Copy(path)) ? Copy(path) : path;
+    public static void Hold(string ds, string line) { held[ds.Trim().ToUpperInvariant()] = line; }
+    public static void Rewrite(string ds, string rec, out int resp) {
+        resp = 0;
+        string key = ds.Trim().ToUpperInvariant(), path, old;
+        if (!Files.TryGetValue(key, out path)) { resp = 12; return; }
+        if (!held.TryGetValue(key, out old)) { resp = 16; return; }
+        var all = System.IO.File.ReadAllLines(Live(path), System.Text.Encoding.Latin1);
+        int i = Array.IndexOf(all, old);
+        if (i < 0) { resp = 13; return; }
+        string copy = Copy(path);
+        if (!undo.ContainsKey(copy)) undo[copy] = System.IO.File.Exists(copy) ? System.IO.File.ReadAllText(copy, System.Text.Encoding.Latin1) : null;
+        all[i] = rec;
+        System.IO.File.WriteAllLines(copy, all, System.Text.Encoding.Latin1);
+        held.Remove(key);
+    }
+    public static void Syncpoint(bool rollback) {
+        if (rollback)
+            foreach (var u in undo) {
+                if (u.Value == null) System.IO.File.Delete(u.Key);
+                else System.IO.File.WriteAllText(u.Key, u.Value, System.Text.Encoding.Latin1);
+            }
+        undo.Clear();
+        held.Clear();
+    }
+
     public static string Read(string ds, string rid, out int resp) {
         resp = 0;
         string path;
         if (!Files.TryGetValue(ds.Trim().ToUpperInvariant(), out path)) { resp = 12; return null; }
+        path = Live(path);
         if (!System.IO.File.Exists(path)) { resp = 19; return null; }
         int kl = rid.Length;
         foreach (string ln in System.IO.File.ReadLines(path, System.Text.Encoding.Latin1))
@@ -355,6 +385,7 @@ public static class Cics {
     public static void Drive(string prog) {
         string comm = "", aid = "'";
         while (true) {
+            Syncpoint(false);
             if (!Programs.ContainsKey(prog)) {
                 Console.WriteLine();
                 Console.WriteLine("  [program " + prog + " is not in this build]");
@@ -375,7 +406,7 @@ public static class Cics {
 }
 """
 
-CICS_TRANSIDS = {"CC00": "COSGN00C", "CM00": "COMEN01C", "CA00": "COADM01C", "CAVW": "COACTVWC"}   # what CICS itself would have configured
+CICS_TRANSIDS = {"CC00": "COSGN00C", "CM00": "COMEN01C", "CA00": "COADM01C", "CAVW": "COACTVWC", "CAUP": "COACTUPC"}   # what CICS itself would have configured
 
 def cics_runtime():
     lines = "".join('        Files["%s"] = @"%s";\n' % (k, v) for k, v in CICS_FILES.items())

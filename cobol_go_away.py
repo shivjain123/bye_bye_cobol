@@ -274,6 +274,8 @@ def rewrite_class_conditions(cond):
     def _num(m):
         nm, idx, neg = m.group(1), m.group(2), bool(m.group(3))
         if idx is not None:                         # NAME(i) IS NUMERIC: one element of a numeric table
+            if ':' in idx:                          # a slice: NAME(start:len) IS NUMERIC
+                return ('!' if neg else '') + f'CobolHelpers.IsNumeric((object){nm}({idx.strip()}))'
             occ = OCCNUM_MAP.get(nm.upper())
             if not occ and nm.upper() in TEXTOCC_MAP and ':' not in idx:
                 return ('!' if neg else '') + f'CobolHelpers.IsNumeric((object){nm}({idx.strip()}))'
@@ -926,6 +928,9 @@ def expand_abbreviated(cond):
         c = c[:pos] + txt + c[pos:]
     return c
 
+COND_FUNCS = {'TEST_NUMVAL_C': 'TestNumvalC',  'TEST_NUMVAL': 'TestNumval', 'NUMVAL_C': 'NumvalC', 'NUMVAL': 'Numval', 'UPPER_CASE': 'Upper',
+              'LOWER_CASE': 'Lower', 'TRIM': 'TrimB', 'LENGTH': 'Len'}
+
 def convert_cond(cond):
     """COBOL condition text -> C# condition. Quoted text is hidden while the keywords are rewritten,
     so text like 'BREAD AND BUTTER', 'A=B' or 'X (Y)' is never touched."""
@@ -941,6 +946,7 @@ def convert_cond(cond):
     c = expand_abbreviated(c)
     c = hyphens_to_underscores(c)
     c = re.sub(r'(?<![\w-])FUNCTION\s+MOD\s*\(\s*([^(),]+?)\s*,\s*([^(),]+?)\s*\)', r'CobolHelpers.Mod(\1, \2)', c, flags=re.IGNORECASE)
+    c = re.sub(r'(?<![\w-])FUNCTION\s+(' + '|'.join(COND_FUNCS) + r')\s*\(', lambda m: f'CobolHelpers.{COND_FUNCS[m.group(1).upper()]}(', c, flags=re.IGNORECASE)
     c = rewrite_class_conditions(c)
     c = replace_figurative_constants(c)
     c = c.replace(' NOT = ', ' != ').replace(' NOT EQUAL TO ', ' != ')
@@ -1403,13 +1409,18 @@ def cics_stmt(stripped, fields):
         if verb == 'SEND':
             return [f"Cics.SendMap({rec}, {cdecl}, {'true' if 'ERASE' in o else 'false'});"]
         return ["{", f"int _rc = Cics.ReceiveMap({rec}, {cdecl});"] + resp_lines("_rc") + ["}"]
-    if verb == 'READ' and o.get('DATASET') and o.get('INTO') and o.get('RIDFLD') and 'UPDATE' not in o:
+    ds = o.get('DATASET') or o.get('FILE')
+    if verb == 'READ' and ds and o.get('INTO') and o.get('RIDFLD'):
         into = csname(o['INTO'])
         if re.sub(r'\[.*$', '', into).upper() not in LEN_MAP:
             return None
-        return (["{", f"string _rd = Cics.Read({sval(o['DATASET'])}, {sval(o['RIDFLD'])}, out int _rs);",
-                 f"if (_rd != null) {into} = _rd;"] + resp_lines("_rs") + ["}"])
-    return None
+        hold = [f"if (_rd != null) Cics.Hold({sval(ds)}, _rd);"] if 'UPDATE' in o else []
+        return (["{", f"string _rd = Cics.Read({sval(ds)}, {sval(o['RIDFLD'])}, out int _rs);",
+                 f"if (_rd != null) {into} = _rd;"] + hold + resp_lines("_rs") + ["}"])
+    if verb == 'REWRITE' and ds and o.get('FROM'):
+        return ["{", f"Cics.Rewrite({sval(ds)}, {sval(o['FROM'])}, out int _rs);"] + resp_lines("_rs") + ["}"]
+    if verb == 'SYNCPOINT':
+        return [f"Cics.Syncpoint({'true' if 'ROLLBACK' in o else 'false'});"]
 
 def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None):
     global PROP_MAP, INIT_MAP, NUM_MAP, LEN_MAP, EDIT_MAP, NUMBUF_MAP, OCCNUM_MAP, TEXTOCC_MAP
@@ -1787,7 +1798,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                         s_ok = False
                 loop_counter[0] += 1
                 srch = {'k': loop_counter[0], 'ok': s_ok, 'all': s_all, 'idx': s_idx, 'extra': s_extra,
-                        'n': tbl['occurs'] if s_ok else 0, 'conds': [], 'open': False,
+                        'n': tbl['occurs'] if tbl is not None and s_ok else 0, 'conds': [], 'open': False,
                         'rd': len(read_stack), 'ev': len(eval_stack), 'para': current_para} # type: ignore
                 if s_ok:
                     if s_all:
@@ -2090,6 +2101,11 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                     emit(f"            // TODO: {stripped}")
                 elif m_cmp:
                     tgt_raw, expression = m_cmp.groups()
+                    m_nv = re.fullmatch(r'FUNCTION\s+(NUMVAL(?:-C)?|INTEGER-OF-DATE)\s*\((.*)\)', expression.strip(), re.IGNORECASE)
+                    if m_nv:
+                        nv = {"NUMVAL": "Numval", "NUMVAL-C": "NumvalC", "INTEGER-OF-DATE": "IntegerOfDate"}[m_nv.group(1).upper()]
+                        emit("            " + store_stmt(tgt_raw, f"CobolHelpers.{nv}({build_display_expr(m_nv.group(2).strip())})"))
+                        continue
                     expr = rewrite_subscripts(replace_figurative_constants(hyphens_to_underscores(expression)))
                     emit("            " + store_stmt(tgt_raw, decimalize(expr)))
                 else:
@@ -2135,7 +2151,10 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                     val_norm = cics_names(val)
                 elif re.fullmatch(r'FUNCTION\s+(?:UPPER|LOWER)-CASE\s*\(.*\)', val, re.IGNORECASE | re.DOTALL):
                     fn_m = re.fullmatch(r'FUNCTION\s+(UPPER|LOWER)-CASE\s*\((.*)\)', val, re.IGNORECASE | re.DOTALL)
-                    fn_arg = build_display_expr(fn_m.group(2).strip()) # type: ignore
+                    if fn_m is None:
+                        emit(f"            // TODO: {stripped}")
+                        continue
+                    fn_arg = build_display_expr(fn_m.group(2).strip())
                     if not fn_arg:
                         emit(f"            // TODO: {stripped}")
                         continue
@@ -2323,7 +2342,7 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                     if ':' in target or re.sub(r'\(.*$', '', hyphens_to_underscores(target)).upper() in OCCNUM_MAP:
                         ok, hard = False, True                  # slice or numeric-table target: not supported
                 if ok:
-                    toks = re.findall(r"'[^']*'|\"[^\"]*\"|\S+", body_txt)
+                    toks = re.findall(r"'[^']*'|\"[^\"]*\"|FUNCTION\s+[A-Za-z-]+\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\S+", body_txt)
                     pending, k = [], 0
                     while k < len(toks):
                         t = toks[k]

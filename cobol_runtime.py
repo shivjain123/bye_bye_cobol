@@ -111,6 +111,26 @@ RT_RECORD = r"""public sealed class CobolRecord {
 
 RT_HELPERS = r"""public static class CobolHelpers {
     public static string Justify(string s, int n) => s.Length >= n ? s.Substring(s.Length - n) : s.PadLeft(n);
+    public static string Upper(string s) => (s ?? "").ToUpperInvariant();
+    public static string Lower(string s) => (s ?? "").ToLowerInvariant();
+    public static string TrimB(string s) => (s ?? "").Trim(' ');
+    public static int Len(string s) => (s ?? "").Length;
+    static decimal? NumParse(string s, bool money) {
+        string num = money ? @"\$? *(?<n>\d{1,3}(,\d{3})+(\.\d*)?|\d+(\.\d*)?|\.\d+)" : @"(?<n>\d+(\.\d*)?|\.\d+)";
+        var m = System.Text.RegularExpressions.Regex.Match(s ?? "", @"^ *(?<a>[+-])? *" + num + @" *(?<b>[+-]|CR|DB)? *$",
+                                                           System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success || (m.Groups["a"].Success && m.Groups["b"].Success)) return null;
+        if (!decimal.TryParse(m.Groups["n"].Value.Replace(",", ""), System.Globalization.NumberStyles.AllowDecimalPoint,
+                              System.Globalization.CultureInfo.InvariantCulture, out decimal v)) return null;
+        string sign = m.Groups["a"].Value + m.Groups["b"].Value.ToUpperInvariant();
+        return sign == "-" || sign == "CR" || sign == "DB" ? -v : v;
+    }
+    public static int TestNumvalC(string s) => NumParse(s, true).HasValue ? 0 : 1;
+    public static int TestNumval(string s) => NumParse(s, false).HasValue ? 0 : 1;
+    public static decimal IntegerOfDate(string s) => DateTime.TryParseExact((s ?? "").Trim(), "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
+        System.Globalization.DateTimeStyles.None, out var d) ? (d - new DateTime(1600, 12, 31)).Days : 0;
+    public static decimal NumvalC(string s) => NumParse(s, true) ?? 0;
+    public static decimal Numval(string s) => NumParse(s, false) ?? 0;
     public static string CobolStr(object o) => o == null ? "" : o.ToString();
     public static string Edit(decimal v, string pic) {
         pic = (pic ?? "").ToUpperInvariant();
