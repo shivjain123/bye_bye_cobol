@@ -1459,7 +1459,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
         if "PROCEDURE DIVISION" in up:
             in_data = False
         if (in_data and last_idx is not None and not is_blank_or_comment
-                and not re.match(r'\d{1,2}(\s|$)', s) and not re.match(r'(FD|SD)\s', up)
+                and (not re.match(r'\d{1,2}(\s|$)', s) or re.search(r'(?:(?<![\w-])(?:VALUES?|ARE|IS|THRU|THROUGH)|,)\s*$', merged[last_idx], re.IGNORECASE))
+                and not re.match(r'(FD|SD)\s', up)
                 and "DATA DIVISION" not in up and not up.endswith(" SECTION.")
                 and not merged[last_idx].rstrip().endswith('.')):
             merged[last_idx] = merged[last_idx].rstrip() + ' ' + s      # a declaration that continues on the next line (VALUE on its own line, ...)
@@ -1613,14 +1614,23 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                 cs_name = m88.group(1).replace('-', '_')
                 if cs_name not in declared_names:
                     declared_names.add(cs_name)
-                    vals = [v if v[0] in "'\"-0123456789" else replace_figurative_constants(v) for v in re.findall(r"'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?|(?<![\w-])(?:SPACES?|LOW-VALUES?|HIGH-VALUES?|ZERO(?:E?S)?)(?![\w-])", m88.group(2), re.IGNORECASE)]
-                    if last_data_name and vals and 'THRU' not in m88.group(2).upper():
-                        tests = " || ".join(f"{last_data_name} == {normalize_strings(v)}" for v in vals)
-                        tests = pad_text_compares(tests)
-                        COND88[cs_name.upper()] = (last_data_name, add_decimal_suffix(normalize_strings(vals[0])))
+                    lit88 = r"'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?|(?<![\w-])(?:SPACES?|LOW-VALUES?|HIGH-VALUES?|ZERO(?:E?S)?)(?![\w-])"
+                    def _v(v):
+                        return normalize_strings(v if v[0] in "'\"-0123456789" else replace_figurative_constants(v))
+                    pairs = [(_v(a), _v(b) if b else None) for a, b in re.findall(
+                        rf"({lit88})(?:\s+(?:THRU|THROUGH)\s+({lit88}))?", m88.group(2), re.IGNORECASE)]
+                    if last_data_name and pairs:
+                        def _t(a, b):
+                            if b is None:
+                                return f"{last_data_name} == {a}"
+                            if a.startswith('"'):
+                                return f"(CobolHelpers.Cmp({last_data_name}, {a}) >= 0 && CobolHelpers.Cmp({last_data_name}, {b}) <= 0)"
+                            return f"({last_data_name} >= {a} && {last_data_name} <= {b})"
+                        tests = pad_text_compares(" || ".join(_t(a, b) for a, b in pairs))
+                        COND88[cs_name.upper()] = (last_data_name, add_decimal_suffix(pairs[0][0]))
                         csharp_vars.append(f"        public static bool {cs_name} => ({tests});")
                     else:
-                        csharp_vars.append(f"        public static bool {cs_name} = false;  // TODO: 88-level with THRU or no parent")
+                        csharp_vars.append(f"        public static bool {cs_name} = false;  // TODO: 88-level with no parent")
                 continue
 
             # --- level/name head: runs for EVERY declaration line (group or elementary) ---
@@ -2162,6 +2172,8 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                         emit(f"            // TODO: {stripped}")
                         continue
                     val_norm = f"({fn_arg}).To{'Upper' if fn_m.group(1).upper() == 'UPPER' else 'Lower'}Invariant()"
+                elif re.fullmatch(r'FUNCTION\s+TRIM\s*\(.*\)', val, re.IGNORECASE | re.DOTALL) and build_display_expr(val):
+                    val_norm = build_display_expr(val)
                 elif re.match(r'FUNCTION\s', val, re.IGNORECASE):
                     emit(f"            // TODO: {stripped}")
                     continue
@@ -2395,6 +2407,17 @@ def translate_cobol_to_csharp(cobol_code, src_dir=None, prog="MAIN", units=None)
                 continue
 
             # --- INSPECT target TALLYING | REPLACING | CONVERTING ---
+            m_ic = re.match(r'INSPECT\s+([A-Z0-9-]+)\(([^():]+):([^()]*)\)\s+CONVERTING\s+(\S+)\s+TO\s+(\S+?)\.?$', stripped, re.IGNORECASE)
+            if m_ic:
+                info = PROP_MAP.get(hyphens_to_underscores(m_ic.group(1)).upper())
+                if info:
+                    rec, off, fl = info
+                    st = hyphens_to_underscores(m_ic.group(2).strip())
+                    ln = hyphens_to_underscores(m_ic.group(3).strip()) or f"{fl} - ({st}) + 1"
+                    pos = f"(int)({off} + ({st}) - 1), (int)({ln})"
+                    emit(f"            REC_{rec}.Set({pos}, CobolHelpers.InspectConvert(REC_{rec}.Get({pos}), {build_display_expr(m_ic.group(4))}, {build_display_expr(m_ic.group(5))}));")
+                    continue
+
             m_insp = re.match(r'INSPECT\s+(\S+)\s+(TALLYING|REPLACING|CONVERTING)\s+(.+?)\.?$', stripped, re.IGNORECASE)
             if (m_insp and ':' not in m_insp.group(1)
                     and re.sub(r'\(.*$', '', hyphens_to_underscores(m_insp.group(1))).upper() not in OCCNUM_MAP

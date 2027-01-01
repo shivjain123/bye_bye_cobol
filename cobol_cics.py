@@ -260,8 +260,8 @@ public static class Cics {
         while (true) {
             ConsoleKeyInfo k = Console.ReadKey(true);
             if (k.Key == ConsoleKey.Enter) break;
-            if (k.Key == ConsoleKey.Backspace) { if (sb.Length > 0) sb.Length--; continue; }
-            if (k.KeyChar >= ' ') sb.Append(k.KeyChar);
+            if (k.Key == ConsoleKey.Backspace) { if (sb.Length > 0) { sb.Length--; Console.Write("\b \b"); } continue; }
+            if (k.KeyChar >= ' ') { sb.Append(k.KeyChar); Console.Write('*'); }
         }
         Console.WriteLine();
         return sb.ToString();
